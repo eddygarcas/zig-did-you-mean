@@ -1,0 +1,28 @@
+<idea-plugin>
+    <id>zigdym.zig-did-you-mean</id>
+    <name>Zig Did You Mean</name>
+    <vendor url="https://github.com/eddygarcas/zig-did-you-mean">Eduard G.Castello</vendor>
+    <description><![CDATA[
+        <p>Suggests what you probably meant when a line of Zig doesn't compile.</p>
+        <p>For example, <code>var a: [100]u8 = .{"0" ** a.len};</code> becomes
+        <code>var a: [100]u8 = @splat('0');</code>. Press Alt+Enter to apply it.</p>
+        <ul>
+            <li>Suggestions come from an AI model running on your own computer through <a href="https://ollama.com">Ollama</a>.</li>
+            <li>The Zig compiler checks every suggestion before you see it.</li>
+            <li>Works on its own or next to a Zig language plugin.</li>
+        </ul>
+        <p>Requires Zig 0.14 or newer, and Ollama with a model such as <code>qwen3:14b</code>
+        (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
+    ]]></description>
+    <change-notes><![CDATA[<p>First version.</p>]]></change-notes>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- language="" = any language, so this works with or without a Zig language plugin -->
+        <externalAnnotator language="" implementationClass="zigdym.DidYouMeanAnnotator"/>
+        <applicationConfigurable parentId="tools" id="zigdym.settings" displayName="Zig Did You Mean"
+                                 instance="zigdym.DidYouMeanConfigurable"/>
+        <notificationGroup id="Zig Did You Mean" displayType="BALLOON"/>
+    </extensions>
+</idea-plugin>

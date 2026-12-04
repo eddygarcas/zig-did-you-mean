@@ -1,0 +1,53 @@
+package zigdym
+
+import com.intellij.openapi.components.PersistentStateComponent
+import com.intellij.openapi.components.RoamingType
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.State
+import com.intellij.openapi.components.Storage
+import com.intellij.openapi.components.service
+import com.intellij.openapi.options.BoundConfigurable
+import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindText
+import com.intellij.ui.dsl.builder.panel
+import com.intellij.util.EnvironmentUtil
+import java.io.File
+
+@Service(Service.Level.APP)
+@State(name = "ZigDidYouMean", storages = [Storage("zig-did-you-mean.xml", roamingType = RoamingType.DISABLED)])
+class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
+    class Values {
+        var ollamaUrl = "http://localhost:11434"
+        var model = "qwen3:14b"
+        var zigPath = ""
+    }
+
+    private var values = Values()
+    override fun getState() = values
+    override fun loadState(state: Values) { values = state }
+
+    /** IDEs started from a desktop launcher often miss the shell's PATH, hence the mise fallback. */
+    fun findZig(): String? = values.zigPath.ifBlank { null }
+        ?: EnvironmentUtil.getValue("PATH").orEmpty().split(File.pathSeparator)
+            .flatMap { listOf(File(it, "zig"), File(it, "zig.exe")) }
+            .firstOrNull { it.isFile && it.canExecute() }?.path
+        ?: File(System.getProperty("user.home"), ".local/share/mise/shims/zig").takeIf { it.canExecute() }?.path
+
+    companion object {
+        fun get(): DidYouMeanSettings = service()
+    }
+}
+
+class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
+    override fun createPanel() = panel {
+        val values = DidYouMeanSettings.get().state
+        row("Ollama URL:") {
+            textField().bindText(values::ollamaUrl).align(AlignX.FILL)
+                .comment("Code around the broken line is sent to this address.")
+        }
+        row("Model:") { textField().bindText(values::model).align(AlignX.FILL) }
+        row("Zig executable:") {
+            textField().bindText(values::zigPath).align(AlignX.FILL).comment("Leave empty to find it automatically.")
+        }
+    }
+}
