@@ -14,8 +14,9 @@ import java.util.concurrent.TimeUnit
  * shows exactly where code uses something outdated, with the compiler resolving the names, so a
  * deprecated `DoublyLinkedList.pop` is found while `ArrayList.pop` is not.
  *
- * std still uses some deprecated declarations itself. When such a use lies on the path from the
- * user's code, [restore] puts the original line back, so the copy improves with each project it sees.
+ * std still uses some deprecated declarations itself. Each one has an unmarked twin in the copy
+ * (`zigdym_orig_<name>`), and when such a use lies on the path from the user's code, [redirect] points
+ * that use in std at the twin. The user's own uses stay marked, in every project that shares the copy.
  */
 class OutdatedStd(private val zig: String, private val home: File, private val onFailure: (String) -> Unit = {}) {
 
@@ -46,16 +47,44 @@ class OutdatedStd(private val zig: String, private val home: File, private val o
         return target.takeIf { File(it.parentFile, "ready").isFile }
     }
 
-    /** Puts back the original text of [line] (1-based) in [file], a file inside [lib]. */
-    @Synchronized fun restore(lib: File, file: File, line: Int) {
-        val original = File(lib.parentFile, "ready").takeIf { it.isFile }?.readText()?.let(::File) ?: return
-        val relative = file.absoluteFile.relativeTo(lib.absoluteFile)
-        val source = File(original, relative.path).takeIf { it.isFile } ?: return
-        val lines = file.readText().split("\n").toMutableList()
-        val originalLines = source.readText().split("\n")
-        if (line - 1 !in lines.indices || line - 1 !in originalLines.indices) return
-        lines[line - 1] = originalLines[line - 1]
-        file.writeText(lines.joinToString("\n"))
+    /** A place in a file: 1-based [line] and [column], as zig prints them. */
+    data class Place(val file: File, val line: Int, val column: Int)
+
+    /**
+     * std itself uses the deprecated declaration marked at [declaration] (a file inside [lib], the copy): the
+     * first of [uses] that names it is pointed at the declaration's twin instead. Only if none does
+     * (the name isn't on the line zig shows) is the declaration unmarked, for every project.
+     */
+    @Synchronized fun redirect(lib: File, declaration: Place, uses: List<Place>) {
+        // Only the copied std is ours to change: other folders of the copy link to zig's own, and other
+        // places zig reports may be the user's files (linked from the project mirror).
+        val std = runCatching { File(lib, "std").toPath().toRealPath() }.getOrNull() ?: return
+        fun ours(file: File) = file.isFile && !Files.isSymbolicLink(file.toPath()) &&
+            runCatching { file.toPath().toRealPath().startsWith(std) && file.toPath().toAbsolutePath().normalize().startsWith(lib.toPath().toAbsolutePath().normalize()) }.getOrDefault(false)
+        if (!ours(declaration.file)) return
+        val declLines = declaration.file.readText().split("\n").toMutableList()
+        if (declaration.line - 1 !in declLines.indices) return
+        val name = (declaration.line - 1 downTo 0).firstNotNullOfOrNull { NAMED.find(declLines[it])?.groupValues?.get(1) }
+        val hasTwin = name != null && Regex("""\b(fn|const)\s+$TWIN${Regex.escape(name)}\b""").containsMatchIn(declLines.joinToString("\n"))
+        if (hasTwin) {
+            for (use in uses) {
+                if (!ours(use.file)) continue
+                val lines = use.file.readText().split("\n").toMutableList()
+                if (use.line - 1 !in lines.indices) continue
+                val line = lines[use.line - 1]
+                val match = Regex("""(?<![\w@])${Regex.escape(name!!)}\b""").findAll(line)
+                    .minByOrNull { Math.abs(it.range.first - (use.column - 1)) } ?: continue
+                lines[use.line - 1] = line.replaceRange(match.range, TWIN + name)
+                use.file.writeText(lines.joinToString("\n"))
+                return
+            }
+        }
+        // Unmark it: the function's check goes, the constant gets its twin's value.
+        val line = declLines[declaration.line - 1]
+        declLines[declaration.line - 1] = line.replace(Regex(""" if \(true\) ${MARKER.pattern};"""), "")
+            .replace(MARKER) { TWIN + name } // only a constant's value is still marked here
+        if (name == null || declLines[declaration.line - 1] == line) return
+        declaration.file.writeText(declLines.joinToString("\n"))
     }
 
     /** The zig binary and lib folder used in a directory, as `zig env` reports them there. */
@@ -78,9 +107,13 @@ class OutdatedStd(private val zig: String, private val home: File, private val o
         return Env(exe, lib).also { envs[dir.path] = it }
     }
 
-    private fun target(env: Env) = File(home, digest(env.lib.path)).resolve("lib")
+    private fun target(env: Env) = File(home, FORMAT).resolve(digest(env.lib.path)).resolve("lib")
 
     private fun build(env: Env, target: File) {
+        // Copies in an older format would be used no more; they hold no links outside themselves to follow.
+        home.listFiles().orEmpty().filter { it.name != FORMAT }.forEach { old ->
+            Files.walk(old.toPath()).use { it.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
         val original = env.lib
         val temp = Files.createTempDirectory(home.apply { mkdirs() }.toPath(), "building")
         try {
@@ -106,7 +139,10 @@ class OutdatedStd(private val zig: String, private val home: File, private val o
         }
     }
 
-    /** Makes each deprecated `pub const` or `pub fn` in [path] fail when used, unless that would break the file. */
+    /**
+     * Makes each deprecated `pub const` or `pub fn` in [path] fail when used, unless that would break the file,
+     * and adds an unmarked twin right after it for std's own uses ([redirect]).
+     */
     private fun patch(path: Path, exe: String) {
         var lines = Files.readAllLines(path)
         var changed = false
@@ -120,21 +156,28 @@ class OutdatedStd(private val zig: String, private val home: File, private val o
                 val error = "@compileError(\"$MARK${doc.replace("\\", "\\\\").replace("\"", "\\\"")}\")"
                 val trial = lines.toMutableList()
                 val constant = CONST.find(lines[j])
-                var ok = false
-                if (constant != null) {
+                val name = NAMED.find(lines[j])?.groupValues?.get(1)
+                var next = j + 1
+                if (constant != null && name != null) {
                     trial[j] = constant.groupValues[1] + "$error;"
-                    ok = true
-                } else if (FN.containsMatchIn(lines[j])) {
+                    trial.add(j + 1, twin(lines[j], name))
+                    next = j + 2
+                } else if (FN.containsMatchIn(lines[j]) && name != null) {
                     // `if (true)` keeps the rest of the body from being "unreachable code".
                     val open = (j until lines.size).firstOrNull { lines[it].trimEnd().endsWith("{") }
-                    if (open != null) {
+                    val end = Functions.bodyEnd(lines, j)
+                    if (open != null && end != null && end >= open) {
                         trial[open] = lines[open] + " if (true) $error;"
-                        ok = true
+                        val copy = lines.subList(j, end + 1).toMutableList().also { it[0] = twin(it[0], name) }
+                        trial.addAll(end + 1, copy)
+                        next = end + 1 + copy.size
                     }
                 }
-                if (ok && run(null, exe, trial.joinToString("\n"), "ast-check") == "") {
+                if (next > j + 1 && run(null, exe, trial.joinToString("\n"), "ast-check") == "") {
                     lines = trial
                     changed = true
+                    i = next
+                    continue
                 }
             }
             i = j + 1
@@ -153,8 +196,17 @@ class OutdatedStd(private val zig: String, private val home: File, private val o
         null
     }
 
+    /** [line] declaring [name], declaring its twin instead. */
+    private fun twin(line: String, name: String) = line.replaceFirst(Regex("""\b(fn|const)\s+${Regex.escape(name)}\b"""), "$1 $TWIN$name")
+
     companion object {
         const val MARK = "zigdym-deprecated: "
+        /** The prefix of an unmarked twin's name. */
+        const val TWIN = "zigdym_orig_"
+        /** Bumped when copies are made differently, so older ones are rebuilt. */
+        private const val FORMAT = "v2"
+        private val MARKER = Regex("""@compileError\("${Regex.escape(MARK)}(?:\\.|[^"\\])*"\)""")
+        private val NAMED = Regex("""^\s*pub\s+(?:inline\s+)?(?:fn|const)\s+(\w+)""")
         private val DOC = Regex("""\s*///.*""")
         private val DEPRECATED = Regex("""(?i)(^|[.;]\s)deprecated\b""")
         private val CONST = Regex("""^(\s*pub const \w+(?:\s*:[^=]+)?\s*=\s*).*;\s*$""")

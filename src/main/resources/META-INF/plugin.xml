@@ -22,6 +22,13 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.5.1</p>
+        <ul>
+            <li>Outdated code stays marked in every project: when the standard library itself uses something
+                deprecated, only that use is pointed at an unmarked copy, instead of unmarking it everywhere.
+                The outdated-code check is prepared once more after updating.</li>
+            <li>Functions whose return type contains braces, such as <code>error{Oops}!void</code>, are found whole.</li>
+        </ul>
         <p>0.5.0</p>
         <ul>
             <li>Reviews functions you edit: once the file compiles, the model looks for lines written an outdated or

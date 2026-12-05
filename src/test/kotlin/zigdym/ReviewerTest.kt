@@ -33,6 +33,8 @@ class ReviewerTest {
     fun functionsAreFoundWithTheirBodies() {
         val found = Functions.find(source.split("\n"))
         assertEquals(listOf(4 to 7, 9 to 12, 13 to 18), found.map { it.start to it.end })
+        val typed = Functions.find(listOf("pub fn f() error{Oops}!void {", "    return error.Oops;", "}"))
+        assertEquals("a return type with braces", listOf(1 to 3), typed.map { it.start to it.end })
         assertTrue(found[0].text.startsWith("    pub fn get") && found[0].text.endsWith("\n    }"))
     }
 

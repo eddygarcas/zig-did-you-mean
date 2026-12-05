@@ -19,8 +19,8 @@ object Functions {
         return found
     }
 
-    /** The line where the body opened on line [from] closes; null for a declaration without a body. */
-    private fun bodyEnd(lines: List<String>, from: Int): Int? {
+    /** The line (0-based) where the body opened on line [from] closes; null for a declaration without a body. */
+    fun bodyEnd(lines: List<String>, from: Int): Int? {
         var depth = 0
         var opened = false
         for (index in from until lines.size) {
@@ -38,7 +38,8 @@ object Functions {
                     line.startsWith("//", i) -> break
                     c == ';' && !opened && depth == 0 -> return null
                     c == '{' -> { depth++; opened = true }
-                    c == '}' -> if (--depth == 0 && opened) return index
+                    // A brace closing before another opens was a return type, such as `error{A}!void {`.
+                    c == '}' -> if (--depth == 0 && opened && '{' !in line.substring(i + 1).substringBefore("//")) return index
                 }
                 i++
             }

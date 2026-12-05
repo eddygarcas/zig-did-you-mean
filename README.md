@@ -8,6 +8,8 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 4. Outdated code is found the same way: the plugin keeps a copy of your Zig's standard library
    (in the IDE's cache folder, about 20 MB per Zig version) in which everything documented as
    "Deprecated" fails to compile, quoting its note. Type-checking against it marks only real uses.
+   Each deprecated declaration has an unmarked twin in the copy, and where std itself uses one on
+   your code's path, that use is pointed at the twin, so your own uses stay marked.
 5. Working code that has a current way of writing it is found by rules in `Idioms.kt`, without
    the model: `@memset` instead of a fill loop, `@splat`, no `@as` when the type is declared,
    `.{ }` and decl literals when the type is known, plain conditions instead of `if (c) true else false`.
@@ -45,8 +47,8 @@ after the last edit (30 minutes by default). It uses the graphics memory the who
 
 - Each suggestion replaces one line. Outdated code that needs several lines changed is marked without a fix.
 - A review suggestion compiles, but may not do exactly the same: read it before applying it.
-- Deprecated constants that the standard library still uses itself (such as `std.debug.runtime_safety`)
-  can't be marked, because breaking them would break the standard library.
+- When the standard library uses a deprecated declaration in a way the plugin can't point at its
+  twin (the name isn't on the line zig reports), that declaration is no longer marked.
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
 

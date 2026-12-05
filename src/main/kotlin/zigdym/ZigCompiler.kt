@@ -114,7 +114,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
 
     /**
      * Sorts the deprecation errors in [output]: a use in the user's own file is kept (its trace starts there);
-     * a use inside std that gets in the way is undone in the copy, after which the caller runs again
+     * a use inside std that gets in the way is pointed at the declaration's unmarked twin in the copy, after which the caller runs again
      * ("restored"); any other use (inside std, or in other project files) is dropped.
      */
     private fun deprecations(output: String, libDir: File, mirrorDir: Path): Pair<String, Boolean> {
@@ -141,7 +141,12 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
                 // A failing constant breaks whatever depends on it (std.Options, say), even off the user's
                 // path; a failing function body only fails that function, so it is kept unless on the path.
                 inLib(first) && (block.none { FUNCTION_MARK in it } || frames.any(::isUser)) -> {
-                    outdated?.restore(lib.toFile(), absolute(error.groupValues[1]).toFile(), error.groupValues[2].toInt())
+                    // Where std uses it: a comptime call's note, else the first reference.
+                    val uses = (block.mapNotNull { NOTE.find(it)?.groupValues?.get(1) } + frames).mapNotNull { place ->
+                        val (path, line, column) = PLACE.find(place)?.destructured ?: return@mapNotNull null
+                        OutdatedStd.Place(absolute(path).toFile(), line.toInt(), column.toInt())
+                    }
+                    outdated?.redirect(lib.toFile(), OutdatedStd.Place(absolute(error.groupValues[1]).toFile(), error.groupValues[2].toInt(), 1), uses)
                     restored = true
                 }
             }
@@ -223,6 +228,8 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         const val FUNCTION_MARK = "if (true) @compileError(\"${OutdatedStd.MARK}"
         val ERROR_LINE = Regex("""^\S.*:\d+:\d+: error: """)
         val DEPRECATION = Regex("""^(.*):(\d+):\d+: error: ${OutdatedStd.MARK}""")
+        val NOTE = Regex("""^(\S.*:\d+:\d+): note: """)
+        val PLACE = Regex("""^(.*):(\d+):(\d+)$""")
         val FRAME = Regex("""^\s+\S.*?: (\S.*:\d+:\d+)$""")
     }
 }

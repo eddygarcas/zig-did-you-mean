@@ -75,6 +75,31 @@ class OutdatedStdTest {
         assertTrue(zig.isFixed(zig.check(before), zig.check(after), 3, "    return std.fmt.bufPrint(b, \"{d}\", .{1});"))
     }
 
+    /** std calls allocPrint inside binNameAlloc: using that must not unmark allocPrint for later checks. */
+    @Test
+    fun stdsOwnUseOfSomethingOutdatedDoesNotHideItLater() {
+        val home = kotlin.io.path.createTempDirectory("std")
+        try {
+            stdsOwnUse(ZigCompiler("zig", null, OutdatedStd("zig", home.toFile())))
+        } finally {
+            // Without following links: the copy links to zig's own lib folders.
+            java.nio.file.Files.walk(home).use { it.sorted(Comparator.reverseOrder()).forEach(java.nio.file.Files::delete) }
+        }
+    }
+
+    private fun stdsOwnUse(zig: ZigCompiler) {
+        val indirect = """
+            const std = @import("std");
+            pub fn name(gpa: std.mem.Allocator) ![]u8 {
+                return std.zig.binNameAlloc(gpa, .{ .root_name = "a", .cpu_arch = .x86_64, .os_tag = .windows, .ofmt = .coff, .abi = .gnu, .output_mode = .Exe });
+            }
+        """.trimIndent() + "\n"
+        assertEquals(Stage.CLEAN, zig.check(indirect).stage)
+        val direct = "const std = @import(\"std\");\npub fn f(gpa: std.mem.Allocator) ![]u8 {\n    return std.fmt.allocPrint(gpa, \"{d}\", .{5});\n}\n"
+        assertEquals(listOf(3), zig.check(direct).errors.map { it.line })
+        assertEquals("both at once", listOf(6), zig.check(indirect + direct.substringAfter("\n").replace("fn f", "fn g")).errors.map { it.line })
+    }
+
     companion object {
         /** Shared with LiveModelTest so the copy is built once per run. */
         val STD = OutdatedStd("zig", File("build/outdated-std").absoluteFile)
