@@ -10,3 +10,5 @@
 - std.ArrayList has no allocator inside: `var list: std.ArrayList(u8) = .empty;`, then pass it to calls:
   list.append(gpa, x), list.deinit(gpa). There is no ArrayList(T).init(allocator).
 - For a deprecated name, use the replacement the standard library's note names, and keep the rest of the line.
+- @memcpy(dest, source) needs both of the same length, or it panics: copying all of `src` into the start of `dst` is
+  @memcpy(dst[0..src.len], src). `orelse` is for optionals (?T), `catch` for error unions (E!T).

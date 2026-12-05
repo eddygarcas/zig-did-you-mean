@@ -21,6 +21,9 @@ class DidYouMeanTest : BasePlatformTestCase() {
     private lateinit var ollama: HttpServer
     private val requests = AtomicInteger()
     private var replies = listOf<String>()
+    /** What the model answers when asked to review a function. */
+    private var review = """{"changes": []}"""
+    private val reviews = AtomicInteger()
     private val bodies = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Map<*, *>>>())
 
     override fun setUp() {
@@ -32,9 +35,15 @@ class DidYouMeanTest : BasePlatformTestCase() {
             exchange.responseBody.use { it.write("{}".toByteArray()) }
         }
         ollama.createContext("/api/chat") { exchange ->
-            bodies += "chat" to Gson().fromJson(exchange.requestBody.reader().readText(), Map::class.java)
-            val reply = replies[minOf(requests.getAndIncrement(), replies.lastIndex)]
-            val content = Gson().toJson(mapOf("replacement" to reply, "reason" to "because"))
+            val request = Gson().fromJson(exchange.requestBody.reader().readText(), Map::class.java)
+            bodies += "chat" to request
+            val content = if ("You review" in request["messages"].toString()) {
+                reviews.incrementAndGet()
+                review
+            } else {
+                val reply = replies[minOf(requests.getAndIncrement(), replies.lastIndex)]
+                Gson().toJson(mapOf("replacement" to reply, "reason" to "because"))
+            }
             val body = Gson().toJson(mapOf("message" to mapOf("content" to content))).toByteArray()
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
@@ -125,6 +134,11 @@ class DidYouMeanTest : BasePlatformTestCase() {
 
     private fun highlightAndWait(source: String, name: String = "main.zig") {
         myFixture.configureByText(name, source)
+        highlightAndWait()
+    }
+
+    /** Highlights the open file and waits for the model's answers and the compiler's checks. */
+    private fun highlightAndWait() {
         myFixture.doHighlighting()
         val service = project.service<DidYouMeanService>()
         PlatformTestUtil.waitWithEventsDispatching("model request never finished", {
@@ -208,6 +222,41 @@ class DidYouMeanTest : BasePlatformTestCase() {
         myFixture.editor.caretModel.moveToOffset(source.indexOf("for ("))
         myFixture.launchAction(myFixture.findSingleIntention("Did you mean: @memset(&buf, 0); // clear"))
         myFixture.checkResult(source.replace("for (&buf) |*b| b.* = 0;", "@memset(&buf, 0);"))
+    }
+
+    fun testEditedFunctionIsReviewedAndTheRewriteLearned() {
+        val source = "pub fn biggest(a: u32, b: u32) u32 {\n    _ = b;\n    return a;\n}\n"
+        val edited = "pub fn biggest(a: u32, b: u32) u32 {\n    return if (a > b) a else b; // larger\n}\n"
+        review = Gson().toJson(mapOf("changes" to listOf(
+            // Wrong ones, which must not be shown: another value, and a builtin that doesn't exist.
+            mapOf("line" to 2, "original" to "return if (a > b) a else b;", "replacement" to "return @max(a, 1);", "reason" to "x"),
+            mapOf("line" to 2, "original" to "return if (a > b) a else b;", "replacement" to "return @maximum(a, b);", "reason" to "x"),
+            mapOf("line" to 9, "original" to "return if (a > b) a else b;", "replacement" to "return @max(a, b)", "reason" to "`@max` returns the larger of `a` and `b`."),
+        )))
+        val service = project.service<DidYouMeanService>()
+        myFixture.configureByText("main.zig", source)
+        myFixture.doHighlighting() // the file as opened isn't reviewed, and the std copy starts building
+        PlatformTestUtil.waitWithEventsDispatching("std copy never built", { !service.isBuildingOutdatedStd() }, 120)
+        highlightAndWait()
+        assertEquals("unedited code isn't reviewed", 0, reviews.get())
+
+        com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { myFixture.editor.document.setText(edited) }
+        highlightAndWait()
+        assertEquals(1, reviews.get())
+        val title = "Did you mean: return @max(a, b); // larger"
+        val mark = myFixture.doHighlighting().single { it.description?.startsWith("Did you mean") == true }
+        assertEquals(com.intellij.lang.annotation.HighlightSeverity.WEAK_WARNING, mark.severity)
+        assertEquals("$title\n${DidYouMeanService.REVIEW_NOTE}\n`@max` returns the larger of `a` and `b`.", mark.description)
+        myFixture.editor.caretModel.moveToOffset(edited.indexOf("return"))
+        myFixture.launchAction(myFixture.findSingleIntention(title))
+        myFixture.checkResult(edited.replace("if (a > b) a else b", "@max(a, b)"))
+
+        // The same line in another file, not even edited, is rewritten without the model.
+        val other = "pub fn most(x: u8, y: u8) u8 {\n    return if (x > y) x else y;\n}\n"
+        myFixture.configureByText("other.zig", other)
+        highlightAndWait()
+        assertTrue(suggested("Did you mean: return @max(x, y);\n${DidYouMeanService.REVIEW_NOTE}\n`@max` returns the larger of `x` and `y`."))
+        assertEquals(1, reviews.get())
     }
 
     fun testOtherFilesAreIgnored() {

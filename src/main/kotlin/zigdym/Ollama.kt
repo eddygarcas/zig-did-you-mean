@@ -18,7 +18,7 @@ class OllamaException(message: String) : Exception(message)
  */
 class Ollama(private val url: String, val model: String, private val keepAlive: Any = "30m") {
 
-    fun chat(messages: List<Map<String, String>>, format: Any, temperature: Double): String {
+    fun chat(messages: List<Map<String, String>>, format: Any, temperature: Double, maxTokens: Int = 250): String {
         val body = mapOf(
             "model" to model,
             "messages" to messages,
@@ -26,7 +26,7 @@ class Ollama(private val url: String, val model: String, private val keepAlive: 
             "format" to format,
             "keep_alive" to keepAlive,
             // num_predict stops small models that never close the JSON string.
-            "options" to OPTIONS + mapOf("temperature" to temperature, "num_predict" to 250),
+            "options" to OPTIONS + mapOf("temperature" to temperature, "num_predict" to maxTokens),
         ) + if (canThink) mapOf("think" to false) else emptyMap() // reasoning first would take far too long
         return post("/api/chat", body, ANSWER_TIMEOUT)["message"].asJsonObject["content"].asString
     }

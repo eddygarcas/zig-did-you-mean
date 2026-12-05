@@ -39,6 +39,43 @@ class LiveModelTest {
         }
     }
 
+    /**
+     * Scores reviews on src/test/testData/reviews, each `// expect: change` or `// expect: nothing`.
+     * WRONG means a shown rewrite changed what the code does (its hidden test fails); NOISE, a rewrite of fine code.
+     */
+    @Test
+    fun reviews() {
+        val models = System.getenv("ZIGDYM_MODELS")?.split(",").orEmpty()
+        assumeTrue("ZIGDYM_MODELS is not set", models.isNotEmpty())
+        val report = File("build/live-reviews.txt").apply { writeText("") }
+        val zig = ZigCompiler("zig", null, OutdatedStdTest.STD)
+        for (model in models) {
+            var raw = ""
+            val reviewer = Reviewer(zig, Ollama("http://localhost:11434", model, "10m"), onAnswer = { raw += it.replace("\\s+".toRegex(), " ") + "\n      " })
+            val results = File("src/test/testData/reviews").listFiles()!!.sorted().map { file ->
+                val (source, hidden) = file.readText().split("// ---- hidden\n")
+                val wanted = source.lineSequence().first().removePrefix("// expect: ")
+                val lines = source.split("\n")
+                raw = ""
+                val start = System.nanoTime()
+                val found = reviewer.review(source, zig.check(source), Functions.find(lines).first())
+                val seconds = (System.nanoTime() - start) / 1e9
+                val rewritten = lines.toMutableList().also { l -> found.forEach { l[it.line - 1] = it.replacement } }.joinToString("\n")
+                val verdict = when {
+                    found.isEmpty() -> if (wanted == "nothing") "OK" else "none"
+                    !passes(rewritten + hidden) -> "WRONG"
+                    wanted == "nothing" -> "NOISE"
+                    else -> "OK"
+                }
+                report.appendText("%-14s %-6s %5.1fs  %s\n".format(
+                    file.nameWithoutExtension, verdict, seconds, found.joinToString(" | ") { it.replacement.trim() + "  -- " + it.reason }))
+                if (verdict != "OK") report.appendText("      model: $raw\n")
+                verdict
+            }
+            report.appendText("== $model: ${results.groupingBy { it }.eachCount()}\n\n")
+        }
+    }
+
     private fun passes(source: String): Boolean {
         val file = File.createTempFile("live", ".zig").apply { writeText(source) }
         try {

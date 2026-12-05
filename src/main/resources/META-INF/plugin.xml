@@ -13,6 +13,8 @@
                 such as <code>std.fmt.allocPrint</code>, and suggests the current way.</li>
             <li>Suggests the current way of writing working code, such as <code>@memset</code> instead of a fill loop,
                 <code>@splat</code> for an array of one value, or <code>.{ }</code> when the type is already known.</li>
+            <li>When a function you edited compiles, the model looks it over for outdated code no rule catches, such as
+                <code>if (a > b) a else b</code> instead of <code>@max(a, b)</code>.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
@@ -20,6 +22,15 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.5.0</p>
+        <ul>
+            <li>Reviews functions you edit: once the file compiles, the model looks for lines written an outdated or
+                roundabout way, such as <code>@max</code>, <code>orelse</code> or <code>catch</code> done by hand.
+                A rewrite is only shown if the compiler accepts it and it uses no name or value the line didn't
+                have; it is marked as coming from the model, as the compiler can't prove it does the same.
+                What the model taught is then suggested for the same line elsewhere without the model.
+                It can be turned off in Settings.</li>
+        </ul>
         <p>0.4.0</p>
         <ul>
             <li>Suggests the current way of writing working code: @memset instead of a fill loop, @splat for an

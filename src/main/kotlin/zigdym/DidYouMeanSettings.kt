@@ -26,6 +26,7 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var keepLoadedMinutes = 30
         var checkOutdated = true
         var suggestCurrentWay = true
+        var reviewEdited = true
     }
 
     fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
@@ -78,6 +79,12 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
             checkBox("Suggest the current way of writing working code").bindSelected(values::suggestCurrentWay)
                 .comment("Such as @memset instead of a fill loop, or .{ } when the type is already known. " +
                     "Only rewrites that mean the same and that the compiler accepts are shown.")
+        }
+        row {
+            checkBox("Ask the model to review functions you edit").bindSelected(values::reviewEdited)
+                .comment("Once a function you changed compiles, the model looks for outdated code no rule catches. " +
+                    "Only one-line rewrites the compiler accepts are shown, and the same line elsewhere is then " +
+                    "rewritten without the model.")
         }
         row("Saved fixes:") {
             val count = label(savedFixes())

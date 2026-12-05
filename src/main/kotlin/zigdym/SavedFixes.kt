@@ -11,10 +11,10 @@ import java.nio.file.StandardCopyOption
  * `var intro: [100]u8 = .{"0" ** intro.len};` also fits the same mistake with other names.
  * Literals stay as they are: a fix for "0" says nothing about what "x" should become.
  */
-class Pattern private constructor(val key: String, private val names: List<String>) {
+class Pattern private constructor(val key: String, private val names: List<String>, private val review: Boolean) {
 
     /** [replacement] with this line's names turned into blanks, to be filled in by [render] for another line. */
-    fun template(replacement: String): String = tokens(replacement.trim()).joinToString("") { token ->
+    fun template(replacement: String): String = tokens(code(replacement, review)).joinToString("") { token ->
         val index = names.indexOf(token)
         if (index >= 0 && isName(token)) "$BLANK${index + 1}$BLANK" else token
     }
@@ -42,11 +42,24 @@ class Pattern private constructor(val key: String, private val names: List<Strin
             "try", "undefined", "union", "unreachable", "var", "volatile", "while", "_",
         )
 
+        /**
+         * The error for rewrites of working code found by the model's review ([Reviewer]). With no compiler
+         * message to tell lines apart, only local names are blanked: `std.mem.copy(u8, a, b)` must not
+         * match `x.y.z(p, q, r)`. Comments are left out, as they don't change what a line means.
+         */
+        const val REVIEW = "model review"
+
         /** [error] is part of the key, with the line's names blanked in it too: the same shape can fail in different ways. */
         fun of(error: String, line: String): Pattern {
+            val review = error == REVIEW
             val names = mutableListOf<String>()
-            val shape = tokens(line.trim()).filter { it.isNotBlank() }.joinToString(" ") { token ->
-                if (!isName(token)) return@joinToString token
+            var previous = ""
+            var beforePrevious = ""
+            val shape = tokens(code(line, review)).filter { it.isNotBlank() }.joinToString(" ") { token ->
+                val member = previous == "." && beforePrevious != "." // not the end of a range, `0..n`
+                beforePrevious = previous
+                previous = token
+                if (!isName(token) || review && (member || isKnown(token))) return@joinToString token
                 if (token !in names) names += token
                 "$" + (names.indexOf(token) + 1)
             }
@@ -55,12 +68,21 @@ class Pattern private constructor(val key: String, private val names: List<Strin
                     names.indexOf(t).takeIf { it >= 0 && isName(t) }?.let { "$" + (it + 1) } ?: t
                 } + "'"
             }
-            return Pattern("$message\n$shape", names)
+            return Pattern("$message\n$shape", names, review)
         }
 
-        private fun tokens(text: String) = TOKEN.findAll(text).map { it.value }.toList()
+        private fun code(line: String, review: Boolean) = (if (review) Suggester.splitComment(line).first else line).trim()
 
-        private fun isName(token: String) = (token[0].isLetter() || token[0] == '_') && token !in KEYWORDS
+        fun tokens(text: String) = TOKEN.findAll(text).map { it.value }.toList()
+
+        fun isName(token: String) = (token[0].isLetter() || token[0] == '_') && token !in KEYWORDS
+
+        /** Names that mean the same in every file: std and the primitive types. */
+        fun isKnown(token: String) = token == "std" || PRIMITIVE.matches(token)
+
+        private val PRIMITIVE = Regex(
+            """[iu]\d+|f(?:16|32|64|80|128)|usize|isize|bool|void|type|anyerror|anyopaque|noreturn|comptime_int|comptime_float|c_\w+""",
+        )
     }
 }
 

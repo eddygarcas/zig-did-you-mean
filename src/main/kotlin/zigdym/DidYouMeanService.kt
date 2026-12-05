@@ -46,6 +46,16 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             override fun removeEldestEntry(eldest: Map.Entry<String, Optional<Suggestion>>) = size > 500
         },
     )
+    /** Checked rewrites from the model's review, by function text; lines count from the function's first. */
+    private val reviews: MutableMap<String, List<Suggestion>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<Suggestion>>() {
+            override fun removeEldestEntry(eldest: Map.Entry<String, List<Suggestion>>) = size > 200
+        },
+    )
+    private val reviewJobs = ConcurrentHashMap<VirtualFile, Request>()
+
+    /** The functions of each file as first seen: those are not "edited", and aren't reviewed. */
+    private val baselines = ConcurrentHashMap<VirtualFile, Set<String>>()
     private class Request(val source: String, val job: Job)
     @Volatile private var warned = false
 
@@ -81,7 +91,9 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             if (suggestion == null && !outdated) return@mapNotNull null
             Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
         }
-        return findings + idioms(file, source, zig, check, findings.map { it.line }.toSet())
+        val current = findings + idioms(file, source, zig, check, findings.map { it.line }.toSet())
+        // One mark per line: a compile error first, then a rule, then the review.
+        return (current + reviews(file, source, zig, check, current.map { it.line }.toSet())).distinctBy { it.line }
     }
 
     /**
@@ -89,12 +101,16 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
      * each rewrite is checked by the compiler in the background, and shown once it keeps the file working.
      */
     private fun idioms(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, taken: Set<Int>): List<Finding> {
-        if (check.stage < Stage.OUTDATED || !DidYouMeanSettings.get().state.suggestCurrentWay) {
+        val settings = DidYouMeanSettings.get().state
+        if (check.stage < Stage.OUTDATED || !settings.suggestCurrentWay && !settings.reviewEdited) {
             idiomJobs.remove(file)?.job?.cancel()
             return emptyList()
         }
         val lines = source.split("\n")
-        val matches = Idioms.find(lines).filter { it.line !in taken }.take(MAX_IDIOMS)
+        val rules = if (settings.suggestCurrentWay) Idioms.find(lines) else emptyList()
+        // What the model's reviews taught before, wherever the same line turns up.
+        val learned = if (settings.reviewEdited) Reviewer.learned(lines, store) else emptyList()
+        val matches = (rules + learned).distinctBy { it.line }.filter { it.line !in taken }.take(MAX_IDIOMS)
         val (known, missing) = matches.partition { rewrites.containsKey(idiomKey(lines, it)) }
         val running = idiomJobs[file]
         if (running == null || !running.job.isActive || running.source != source) {
@@ -103,7 +119,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             else idiomJobs[file] = Request(source, verify(file, source, zig, check, missing))
         }
         return known.mapNotNull { match ->
-            rewrites[idiomKey(lines, match)]?.orElse(null)?.let { Finding(match.line, match.original, null, true, it.copy(line = match.line)) }
+            val note = if (match.key == Pattern.REVIEW) REVIEW_NOTE else null
+            rewrites[idiomKey(lines, match)]?.orElse(null)?.let { Finding(match.line, match.original, note, true, it.copy(line = match.line)) }
         }
     }
 
@@ -112,7 +129,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             delay(TYPING_PAUSE_MS)
             val lines = source.split("\n")
             for (match in matches) {
-                val pattern = Pattern.of(match.reason, match.original)
+                val pattern = Pattern.of(match.key, match.original)
                 val accepted = runInterruptible {
                     // Only a line zig actually checks can show that a rewrite compiles.
                     if (!zig.analyses(source, match.line)) return@runInterruptible null
@@ -123,13 +140,61 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
                     }
                 }
                 rewrites[idiomKey(lines, match)] = Optional.ofNullable(
-                    accepted?.let { Suggestion(match.line, match.original, it, match.reason, match.reason) },
+                    accepted?.let { Suggestion(match.line, match.original, it, match.reason, match.key) },
                 )
                 if (accepted != null) rehighlight(file)
             }
         }
 
     private fun idiomKey(lines: List<String>, match: IdiomMatch) = "idiom\n" + Suggester.excerpt(lines, match.line)
+
+    /**
+     * Functions edited since the file was first seen are looked over by the model once the file compiles,
+     * for outdated code no rule catches (see [Reviewer]). Only rewrites the compiler accepts are shown.
+     */
+    private fun reviews(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, taken: Set<Int>): List<Finding> {
+        val lines = source.split("\n")
+        val functions = Functions.find(lines)
+        val baseline = baselines.computeIfAbsent(file) { functions.map { it.text }.toSet() }
+        if (check.stage < Stage.OUTDATED || !DidYouMeanSettings.get().state.reviewEdited) {
+            reviewJobs.remove(file)?.job?.cancel()
+            return emptyList()
+        }
+        val edited = functions.filter { it.text !in baseline && it.end - it.start < MAX_FUNCTION_LINES }
+        val (known, missing) = edited.partition { reviews.containsKey(it.text) }
+        val running = reviewJobs[file]
+        if (running == null || !running.job.isActive || running.source != source) {
+            running?.job?.cancel()
+            if (missing.isEmpty()) reviewJobs.remove(file)
+            else reviewJobs[file] = Request(source, review(file, source, zig, check, missing.take(MAX_REVIEWS), taken))
+        }
+        return known.flatMap { function ->
+            reviews[function.text].orEmpty().map { found ->
+                val line = function.start + found.line
+                Finding(line, lines[line - 1], REVIEW_NOTE, true, found.copy(line = line))
+            }
+        }
+    }
+
+    private fun review(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, functions: List<ZigFunction>, taken: Set<Int>) =
+        scope.launch(Dispatchers.IO) {
+            // Longer than for errors: a review is only worth it once the user has stopped typing.
+            delay(REVIEW_PAUSE_MS)
+            val reviewer = Reviewer(zig, DidYouMeanSettings.get().ollama(), store)
+            for (function in functions) {
+                val found = try {
+                    runInterruptible { reviewer.review(source, check, function, taken) }
+                } catch (e: java.util.concurrent.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    warnOnce(e.message ?: e.javaClass.simpleName)
+                    return@launch
+                }
+                warned = false
+                reviews[function.text] = found.map { it.copy(line = it.line - function.start) }
+                if (found.isNotEmpty()) rehighlight(file)
+            }
+        }
 
     /** The std copy that shows outdated code, once built; it is built in the background on first use. */
     private fun outdatedStd(zig: String, dir: File?): OutdatedStd? {
@@ -196,6 +261,11 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
                 if (answer.orElse(null)?.copy(line = suggestion.line) == suggestion) Optional.empty() else answer
             }
         }
+        synchronized(reviews) {
+            reviews.replaceAll { _, found ->
+                found.filterNot { it.original == suggestion.original && it.replacement == suggestion.replacement }
+            }
+        }
         scope.launch { rehighlight(file) }
     }
 
@@ -205,7 +275,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     }
 
     @TestOnly
-    fun isBusy(file: VirtualFile) = jobs[file]?.job?.isActive == true || idiomJobs[file]?.job?.isActive == true
+    fun isBusy(file: VirtualFile) = listOf(jobs, idiomJobs, reviewJobs).any { it[file]?.job?.isActive == true }
 
     @TestOnly
     fun isBuildingOutdatedStd() = BUILDING.isNotEmpty()
@@ -214,6 +284,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     fun forgetAnswers() {
         answers.clear()
         rewrites.clear()
+        reviews.clear()
+        baselines.clear()
         lastLoad = 0
     }
 
@@ -235,6 +307,12 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         private val BUILDING: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private const val MAX_OUTDATED = 20
         private const val MAX_IDIOMS = 10
+        private const val MAX_REVIEWS = 2
+        /** Longer functions don't fit in the model's context with the rules. */
+        private const val MAX_FUNCTION_LINES = 120
+        private const val REVIEW_PAUSE_MS = 2000L
+        /** The compiler shows a rewrite compiles, not that it does the same, unlike for the rules' rewrites. */
+        const val REVIEW_NOTE = "From the model's review: it compiles, but check that it does the same."
         private const val LOAD_EVERY_MS = 60_000L
 
         /** The model this plugin loaded, if any: only that one is unloaded when the IDE closes. */

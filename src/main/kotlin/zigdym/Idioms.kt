@@ -1,7 +1,10 @@
 package zigdym
 
-/** A line that compiles but has a current way of writing it; the first of [candidates] the compiler accepts is offered. */
-data class IdiomMatch(val line: Int, val original: String, val candidates: List<String>, val reason: String)
+/**
+ * A line that compiles but has a current way of writing it; the first of [candidates] the compiler accepts
+ * is offered. [key] is what a rejection is saved under ([Pattern.of]'s error).
+ */
+data class IdiomMatch(val line: Int, val original: String, val candidates: List<String>, val reason: String, val key: String = reason)
 
 /**
  * Rewrites of single lines into the current way of writing them, each meaning exactly the same as the
