@@ -22,6 +22,8 @@ class MigrationsTest {
         assertEquals(listOf("for (items, 0..) |item, i| s += item * i;"), Migrations.line("for (items) |item, i| s += item * i;"))
         assertTrue(Migrations.line("var list = std.ArrayListUnmanaged(u8){};").contains("var list: std.ArrayList(u8) = .empty;"))
         assertEquals(emptyList<String>(), Migrations.line("const x = 5;"))
+        assertTrue(Migrations.line("    var gpa = std.heap.GeneralPurposeAllocator(.{}){};").contains("    var gpa: std.heap.DebugAllocator(.{}) = .init;"))
+        assertTrue(Migrations.line("    var gpa = std.heap.GeneralPurposeAllocator(.{}){};").contains("    var gpa = std.heap.SafeAllocator.init(std.heap.page_allocator, .{});"))
         assertEquals(listOf("pub fn first(name: []const u8) u8 {"), Migrations.line("pub fn first(name: string) u8 {"))
         assertEquals(listOf("    var y: i32 = x;"), Migrations.line("    var y: int = x;"))
         assertEquals(listOf("    p.* = 5;"), Migrations.line("    *p = 5;"))

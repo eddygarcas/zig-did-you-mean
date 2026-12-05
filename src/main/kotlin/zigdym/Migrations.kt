@@ -41,6 +41,8 @@ object Migrations {
         c = c.replace("std.mem.split(", "std.mem.splitSequence(").replace("mem.split(", "mem.splitSequence(")
             .replace("std.mem.tokenize(", "std.mem.tokenizeAny(").replace("mem.tokenize(", "mem.tokenizeAny(")
             .replace("std.sort.sort(", "std.mem.sort(")
+            // Renamed in 0.14; later deprecated in turn, which the outdated-code check then points out.
+            .replace("std.heap.GeneralPurposeAllocator(", "std.heap.DebugAllocator(")
         // for (items) |item, i| -> for (items, 0..) |item, i|
         c = FOR_INDEX.replace(c) { m -> "for (${m.groupValues[1]}, 0..) |${m.groupValues[2]}, ${m.groupValues[3]}|" }
         // std.mem.copy(T, dst, src): src.len items into the start of dst. std.mem.set(T, dst, v).
@@ -54,12 +56,20 @@ object Migrations {
         // Type names from other languages, where a type goes (after `:`, before `{` of a function, in `[]`).
         val typed = FOREIGN_TYPE.replace(code) { m -> m.groupValues[1] + (FOREIGN[m.groupValues[2]] ?: m.groupValues[2]) }
         if (typed != code) out += typed
-        // `var x = Type{};` for a container that now starts from `.empty` (or plain defaults).
-        EMPTY_BRACES.find(code)?.let { m ->
+        // The general-purpose allocator with default options, as each later Zig spells it; the compiler
+        // (and the outdated-code check) keeps the one this Zig has and doesn't deprecate.
+        GPA.find(code)?.let { m ->
+            out += "${m.groupValues[1]}: std.heap.DebugAllocator(.{}) = .init;"
+            out += "${m.groupValues[1]} = std.heap.SafeAllocator.init(std.heap.page_allocator, .{});"
+        }
+        // `var x = Type{};` for a type that now starts from `.empty` or `.init` (or plain defaults).
+        for (line in listOf(code, c).distinct()) {
+            val m = EMPTY_BRACES.find(line) ?: continue
             val (decl, type) = m.destructured
             val type2 = type.replace("std.ArrayListUnmanaged(", "std.ArrayList(")
             out += "$decl: $type2 = .empty;"
             if (type2 != type) out += "$decl: $type = .empty;"
+            out += "$decl: $type = .init;"
             out += "$decl: $type = .{};"
         }
         return out
@@ -197,6 +207,7 @@ object Migrations {
         "long" to "i64", "char" to "u8", "byte" to "u8", "float" to "f32", "double" to "f64", "boolean" to "bool",
     )
     private val FOREIGN_TYPE = Regex("""((?::|\)\s|\[\])\s*(?:const\s+)?)(${FOREIGN.keys.joinToString("|")})\b(?!\s*[(.])""")
+    private val GPA = Regex("""^(\s*(?:pub\s+)?var\s+\w+)\s*=\s*std\.heap\.GeneralPurposeAllocator\(\.\{\s*}\)\{\s*};$""")
     private val DEREF = Regex("""^(\s*)\*(\w+)\s*=(.*)$""")
     private val OPERAND = Regex("""[A-Za-z_][\w.]*""")
     private val FOR_INDEX = Regex("""\bfor \(([^,()]+(?:\([^()]*\))?)\) \|(\*?\w+), *(\w+)\|""")

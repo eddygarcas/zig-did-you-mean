@@ -27,6 +27,9 @@ class StdApiTest {
         val print = api.facts("Deprecated in favor of `Allocator.print`.", "")
         assertNotNull(print)
         assertTrue(print!!, print.contains("pub fn print("))
+        assertTrue("named where it really is", print.startsWith("std.mem.Allocator.print has:"))
+        val heap = api.facts("root source file struct 'heap' has no member named 'GeneralPurposeAllocator'", "")!!
+        assertTrue(heap, heap.lines().take(4).any { "SafeAllocator" in it })
     }
 
     /** std.time has no sleep any more; the function's `io: std.Io` does, and its argument types are explained. */

@@ -21,17 +21,20 @@ class StdApi(private val std: File) {
         val signatures = mutableListOf<Pair<String, String>>() // (owner type, signature) to explain
         val types = (TYPE.findAll(message).map { it.groupValues[1] } + NAME.findAll(message).map { it.groupValues[1] })
             .map { it.removePrefix("std.") }.distinct().toList()
+        val missingWords = missing?.let(::words).orEmpty()
         for (type in types) {
             val members = members(type) ?: continue
             val ranked = members.sortedBy { (name, _) ->
                 when {
                     missing != null && (name.startsWith(missing) || missing.startsWith(name)) -> 0
+                    // GeneralPurposeAllocator -> SafeAllocator, DebugAllocator
+                    words(name).any { it in missingWords } -> 1
                     name in used -> 1
                     name == "empty" || name.startsWith("init") || name == "deinit" -> 2
                     else -> 3
                 }
             }.take(MAX_MEMBERS)
-            out += "std.$type has:\n" + ranked.joinToString("\n") { "  " + it.second }
+            out += "${qualified(type)} has:\n" + ranked.joinToString("\n") { "  " + it.second }
         }
         // zig's "declared here" notes point at the exact declaration.
         for (hint in hints) {
@@ -48,7 +51,7 @@ class StdApi(private val std: File) {
         for (type in paramTypes.map { it.removePrefix("std.") }.distinct()) {
             val wanted = members(type)?.filter { (name, _) -> name == missing || name in used } ?: continue
             if (wanted.isEmpty()) continue
-            out += "std.$type has:\n" + wanted.joinToString("\n") { "  " + it.second }
+            out += "${qualified(type)} has:\n" + wanted.joinToString("\n") { "  " + it.second }
             wanted.forEach { signatures += type to it.second }
         }
         // How to make the values those signatures take (constructors, enum values).
@@ -61,7 +64,7 @@ class StdApi(private val std: File) {
                 val makers = members(full)?.filter { (name, sig) -> MAKER.containsMatchIn(name) || sig.startsWith("pub const") }
                     ?.take(6).orEmpty()
                 if (values.isNullOrEmpty() && makers.isEmpty()) continue
-                out += "std.$full:" + (values?.takeIf { it.isNotEmpty() }?.let { "\n  values: " + it.joinToString(", ") { v -> ".$v" } } ?: "") +
+                out += "${qualified(full)}:" + (values?.takeIf { it.isNotEmpty() }?.let { "\n  values: " + it.joinToString(", ") { v -> ".$v" } } ?: "") +
                     makers.joinToString("") { "\n  " + it.second }
             }
         }
@@ -89,6 +92,18 @@ class StdApi(private val std: File) {
         return body.filter { it.takeWhile(Char::isWhitespace).length == indent }
             .mapNotNull { VALUE.find(it)?.groupValues?.get(1) }.filter { it != "_" }
     }
+
+    /** [type] as code names it from `std`: `Allocator.print` is `std.mem.Allocator.print`. */
+    fun qualified(type: String): String {
+        val parts = type.split(".").filter { it.isNotEmpty() }
+        if ((parts.size downTo 1).any { File(std, parts.take(it).joinToString("/") + ".zig").isFile }) return "std.$type"
+        val files = listOf(File(std, "std.zig")) + std.listFiles { f -> f.extension == "zig" }.orEmpty().sortedBy { it.name }
+        val home = files.firstOrNull { inFile(it, parts) != null } ?: return "std.$type"
+        return if (home.name == "std.zig") "std.$type" else "std.${home.nameWithoutExtension}.$type"
+    }
+
+    /** The words of a name: GeneralPurposeAllocator -> general, purpose, allocator (short ones left out). */
+    private fun words(name: String) = name.split(Regex("""(?<=[a-z0-9])(?=[A-Z])|_""")).map { it.lowercase() }.filter { it.length >= 4 }
 
     /** A declaration: [header] is its line in [lines] (-1 for a whole file), [end] where its body closes. */
     private class Decl(val lines: List<String>, val header: Int, val end: Int?)

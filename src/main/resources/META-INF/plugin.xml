@@ -24,6 +24,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.7.1</p>
+        <ul>
+            <li>Standard library names are shown to the model where they really are (<code>std.mem.Allocator.print</code>),
+                and members named like the missing one come first.</li>
+            <li><code>std.heap.GeneralPurposeAllocator(.{}){}</code> is updated to the allocator your Zig has.</li>
+        </ul>
         <p>0.7.0</p>
         <ul>
             <li>Code written for an older Zig is updated by rules first, without the model: renamed builtins
