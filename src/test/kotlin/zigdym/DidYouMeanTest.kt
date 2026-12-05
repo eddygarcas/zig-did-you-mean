@@ -264,8 +264,8 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertEquals(1, reviews.get())
     }
 
-    /** As a programmer used to older Zig writes it: no one line can be fixed on its own. */
-    fun testWholeFunctionIsRewrittenWhenNoOneLineFixWorks() {
+    /** As a programmer used to older Zig writes it: no one line can be fixed on its own, and no model is needed. */
+    fun testContainerThatKeptItsAllocatorIsUpdatedWithoutTheModel() {
         val source = """
             const std = @import("std");
             const Row = struct { n: u32 };
@@ -277,13 +277,33 @@ class DidYouMeanTest : BasePlatformTestCase() {
             }
 
         """.trimIndent()
-        val fixed = source.replace("try std.ArrayList(Row).init(allocator)", "std.ArrayList(Row).empty")
+        val fixed = source.replace("var rows = try std.ArrayList(Row).init(allocator)", "var rows: std.ArrayList(Row) = .empty")
             .replace("rows.deinit()", "rows.deinit(allocator)").replace("rows.append(.{", "rows.append(allocator, .{")
-        replies = listOf("var rows = std.ArrayList(Row).empty;") // leaves allocator unused, so it's rejected
-        // The model leaves out the indentation; the function's own is kept.
+        assertSuggested(source, "init(", "rewrite count the current way (3 lines change)", fixed)
+        assertEquals("no model needed", 0, requests.get())
+    }
+
+    /** Through an alias the rules don't follow: one-line fixes fail, so the model rewrites the function. */
+    fun testWholeFunctionIsRewrittenWhenNoOneLineFixWorks() {
+        val source = """
+            const std = @import("std");
+            const Row = struct { n: u32 };
+            const Rows = std.ArrayList(Row);
+            pub fn count(allocator: std.mem.Allocator) !usize {
+                var rows = try Rows.init(allocator);
+                defer rows.deinit();
+                try rows.append(.{ .n = 1 });
+                return rows.items.len;
+            }
+
+        """.trimIndent()
+        val fixed = source.replace("var rows = try Rows.init(allocator)", "var rows: Rows = .empty")
+            .replace("rows.deinit()", "rows.deinit(allocator)").replace("rows.append(.{", "rows.append(allocator, .{")
+        replies = listOf("var rows: Rows = .empty;") // leaves allocator unused, so it's rejected
+        // The model leaves out the indentation; zig fmt puts it back.
         functionReply = listOf(
             "pub fn count(allocator: std.mem.Allocator) !usize {",
-            "var rows = std.ArrayList(Row).empty;",
+            "var rows: Rows = .empty;",
             "defer rows.deinit(allocator);",
             "try rows.append(allocator, .{ .n = 1 });",
             "return rows.items.len;",

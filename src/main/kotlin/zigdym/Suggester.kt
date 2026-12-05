@@ -46,6 +46,10 @@ class Suggester(
         fun attempt(code: String): Pair<String?, String?> { // replacement, or why it failed
             val replacement = original.takeWhile { it.isWhitespace() } + restoreEnding(code, original)
             if (code.isEmpty() || replacement.trim() == original.trim()) return null to "That does not change the line."
+            // Callers elsewhere, which aren't checked here, rely on a function's parameters.
+            if (FN_HEADER.containsMatchIn(original) && parameterNames(original) != parameterNames(replacement)) {
+                return null to "Keep the function's parameters as they are: other code calls it with them."
+            }
             val fixed = lines.toMutableList().also { it[error.line - 1] = replacement }.joinToString("\n")
             val after = zig.check(fixed)
             if (zig.isFixed(check, after, error.line, original)) {
@@ -61,6 +65,20 @@ class Suggester(
             val replacement = pattern.render(saved.template)?.let { attempt(it).first }
             if (replacement != null) return Suggestion(error.line, original, replacement, pattern.render(saved.reason).orEmpty(), error.message)
         }
+
+        // An unused parameter usually means the code that should use it is still written the old way:
+        // look past the error to what it hides, and fix the function for that.
+        if (error.message == "unused function parameter") {
+            val hidden = hiddenBehindUnused(lines, error.line) ?: return null
+            return suggestFunction(source, check, hidden, "the parameter stays unused", anchor = error.line)
+        }
+
+        // Mechanical updates of older code first: the model tends to repeat the old API it remembers.
+        for (candidate in Migrations.line(original)) {
+            val replacement = attempt(candidate.trimStart()).first ?: continue
+            return Suggestion(error.line, original, replacement, MIGRATED, error.message)
+        }
+        unmanaged(lines, check, error)?.let { return it }
 
         val messages = mutableListOf(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $SYSTEM$RULES"),
@@ -92,14 +110,16 @@ class Suggester(
      * Rewrites the whole function around [error]'s line, keeping its first line (the signature, which
      * other files may rely on). Shown only if the compiler accepts it and nothing else in the file breaks.
      */
-    private fun suggestFunction(source: String, check: CheckResult, error: ZigError, lineProblem: String): Suggestion? {
+    private fun suggestFunction(source: String, check: CheckResult, error: ZigError, lineProblem: String, anchor: Int = error.line): Suggestion? {
         val lines = source.split("\n")
         val function = Functions.find(lines).firstOrNull { error.line in it.start..it.end }
             ?.takeIf { it.end - it.start < MAX_FUNCTION_LINES && it.start < error.line } ?: return null
         val original = function.text
         val indent = lines[function.start - 1].takeWhile { it.isWhitespace() }
         val marked = (function.start..function.end).joinToString("\n") { (if (it == error.line) ">> " else "   ") + lines[it - 1] }
-        val facts = runCatching { zig.stdApi?.facts(error.message, marked) }.getOrNull()
+        // The std types the function receives (`io: std.Io`) may offer what the old code called elsewhere.
+        val paramTypes = parameters(lines[function.start - 1]).orEmpty().let { PARAM_STD_TYPE.findAll(it).map { m -> m.groupValues[1] }.toList() }
+        val facts = runCatching { zig.stdApi?.facts(error.message, marked, error.hints, paramTypes) }.getOrNull()
         // The value the broken line makes is usually used the old way further down too.
         val declared = DECLARED.find(lines[error.line - 1])?.groupValues?.get(1)
         val users = declared?.let { name ->
@@ -108,7 +128,9 @@ class Suggester(
         }.orEmpty()
         val messages = mutableListOf(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $FUNCTION_SYSTEM$RULES"),
-            message("user", problem(check.stage, error) + api(error, marked) + "\n\nFixing only the marked line leaves: $lineProblem" +
+            message("user", problem(check.stage, error) +
+                (facts?.let { "\n\nFrom this Zig's standard library (use these, not what you remember):\n$it" } ?: "") +
+                "\n\nFixing only the marked line leaves: $lineProblem" +
                 (if (users.isNotEmpty()) "\n\nThese lines use `$declared` too; check each against the signatures above:\n$users" else "") +
                 "\n\nFunction (wrong line marked >>):\n$marked"),
         )
@@ -128,7 +150,7 @@ class Suggester(
                     val after = zig.check(fixed)
                     if (zig.isFunctionFixed(check, after, function.start, function.end, function.start + newLines.size - 1)) {
                         val reason = answer["reason"]?.asString.orEmpty()
-                        return Suggestion(function.start, original, replacement, reason, error.message, error.line - function.start)
+                        return Suggestion(function.start, original, replacement, reason, check.errors.firstOrNull { it.line == anchor }?.message ?: error.message, anchor - function.start)
                     }
                     // Each failing line with the real signature of what it calls, if known.
                     val newLines = fixed.split("\n")
@@ -147,9 +169,49 @@ class Suggester(
         return null
     }
 
+    /**
+     * `var v = std.ArrayList(T).init(a);` where the type no longer keeps an allocator: the function with
+     * `v` made `.empty` and the allocator passed to each call whose std signature takes one.
+     */
+    private fun unmanaged(lines: List<String>, check: CheckResult, error: ZigError): Suggestion? {
+        if (!error.message.endsWith("has no member named 'init'")) return null
+        val type = Regex("""'([\w.]+?)(?:\(.*?\))?'""").find(error.message)?.groupValues?.get(1) ?: return null
+        val members = runCatching { zig.stdApi?.members(type) }.getOrNull() ?: return null
+        val function = Functions.find(lines).firstOrNull { error.line in it.start..it.end && it.start < error.line } ?: return null
+        val replacement = Migrations.unmanaged(lines, function, error.line, members) ?: return null
+        val newLines = replacement.split("\n")
+        val fixed = (lines.subList(0, function.start - 1) + newLines + lines.subList(function.end, lines.size)).joinToString("\n")
+        if (!zig.isFunctionFixed(check, zig.check(fixed), function.start, function.end, function.start + newLines.size - 1)) return null
+        val pattern = Pattern.of(error.message, function.text)
+        if (store?.isRejected(pattern.key, pattern.template(replacement)) == true) return null
+        return Suggestion(function.start, function.text, replacement, UNMANAGED, error.message, error.line - function.start)
+    }
+
+    /**
+     * The error an unused parameter on [line] (a function's first line) hides: with the parameter
+     * discarded, zig gets on to checking the body. Null if nothing else is wrong there.
+     */
+    private fun hiddenBehindUnused(lines: List<String>, line: Int): ZigError? {
+        val header = lines[line - 1]
+        if (!header.trimEnd().endsWith("{")) return null
+        val open = header.indexOf('(').takeIf { it >= 0 } ?: return null
+        val close = Migrations.matching(header, open) ?: return null
+        val names = Migrations.splitArgs(header.substring(open + 1, close)).mapNotNull { Regex("""^(?:comptime\s+|noalias\s+)?(\w+)\s*:""").find(it)?.groupValues?.get(1) }
+        val indent = lines.getOrNull(line)?.takeWhile { it.isWhitespace() }?.ifEmpty { null } ?: "    "
+        for (name in names) {
+            val probe = (lines.subList(0, line) + "${indent}_ = $name;" + lines.subList(line, lines.size)).joinToString("\n")
+            val result = zig.check(probe)
+            // That was the unused one if its error went away without a "pointless discard" in its place.
+            if (result.errors.any { it.line == line || it.line == line + 1 }) continue
+            val hidden = result.errors.firstOrNull { it.line > line + 1 } ?: return null
+            return hidden.copy(line = hidden.line - 1)
+        }
+        return null
+    }
+
     /** The real signatures of what [error] names, from the user's Zig: models remember older APIs. */
     private fun api(error: ZigError, code: String): String {
-        val facts = runCatching { zig.stdApi?.facts(error.message, code) }.getOrNull() ?: return ""
+        val facts = runCatching { zig.stdApi?.facts(error.message, code, error.hints) }.getOrNull() ?: return ""
         return "\n\nFrom this Zig's standard library (use these, not what you remember):\n$facts"
     }
 
@@ -163,6 +225,24 @@ class Suggester(
     companion object {
         private const val ATTEMPTS = 3
         private const val FUNCTION_ATTEMPTS = 3
+        private const val MIGRATED = "This was written for an older Zig; this is the current form."
+        private const val UNMANAGED = "This type no longer keeps its allocator: it starts as .empty, and each call " +
+            "that allocates takes the allocator."
+        private val PARAM_STD_TYPE = Regex(""":\s*(?:\*|\?|const\s+)*std\.([\w.]+)""")
+        private val FN_HEADER = Regex("""^\s*(?:pub\s+)?(?:(?:export|extern|inline|noinline)\s+)*fn\s+\w+\s*\(""")
+
+        /** The parameter list of a function's first line, without spacing. */
+        private fun parameters(line: String): String? {
+            val open = line.indexOf('(').takeIf { it >= 0 } ?: return null
+            val close = Migrations.matching(line, open) ?: return line.substring(open).filterNot(Char::isWhitespace)
+            return line.substring(open, close + 1).filterNot(Char::isWhitespace)
+        }
+
+        /** The parameters' names, in order: callers rely on them, while a type may be what is wrong (`name: string`). */
+        private fun parameterNames(line: String): List<String>? {
+            val list = parameters(line)?.removePrefix("(")?.removeSuffix(")") ?: return null
+            return Migrations.splitArgs(list).map { it.substringBefore(':').removePrefix("comptime").removePrefix("noalias") }
+        }
         private val DECLARED = Regex("""^\s*(?:var|const)\s+(\w+)""")
         private val CALLED = Regex("""\.(\w+)\(""")
         private const val MAX_FUNCTION_LINES = 60

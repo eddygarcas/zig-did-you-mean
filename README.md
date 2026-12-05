@@ -5,8 +5,13 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
-   The model is shown the real signatures, read from your Zig's std (`StdApi.kt`), of the types the
-   error names, so it doesn't rely on older APIs it remembers. When no one-line fix works, it
+   Mechanical updates come first, without the model (`Migrations.kt`): renamed builtins, removed std
+   functions, the old `for` index capture, type names from other languages, and containers that no
+   longer keep their allocator (`ArrayList(T).init(a)`), updated across the function using std's
+   real signatures. The model is shown the real signatures, read from your Zig's std (`StdApi.kt`),
+   of the types the error names, the declaration zig's notes point at, and what the function's own
+   parameters offer (`io.sleep`), so it doesn't rely on older APIs it remembers. An unused parameter
+   is looked past, to the code that should use it. No fix changes a function's parameters. When no one-line fix works, it
    rewrites the whole function, keeping its first line; that is shown only if the file then compiles
    with nothing new broken elsewhere.
 4. Outdated code is found the same way: the plugin keeps a copy of your Zig's standard library
@@ -32,7 +37,9 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
    They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
    "Don't suggest this again" forgets one, and Settings has a button to clear them all.
 
-To teach it something new, add a line to `zig-rules.md` and an example to `src/test/testData/mistakes`.
+To teach it something new, add a line to `zig-rules.md` (or a rule to `Migrations.kt`) and an example to
+`src/test/testData/mistakes`: `old_*` for code from an older Zig, `syntax_*` for habits from other
+languages, `new_*` for common mistakes.
 
     mise exec -- ./gradlew runIde        # try it in a sandbox IDE (add -PzigBrains=32.0.0-262 for the Zig language plugin)
     mise exec -- ./gradlew test          # tests (needs zig)

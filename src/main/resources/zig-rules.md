@@ -12,3 +12,5 @@
 - For a deprecated name, use the replacement the standard library's note names, and keep the rest of the line.
 - @memcpy(dest, source) needs both of the same length, or it panics: copying all of `src` into the start of `dst` is
   @memcpy(dst[0..src.len], src). `orelse` is for optionals (?T), `catch` for error unions (E!T).
+- I/O goes through an `io: std.Io` value, passed in by the caller: sleeping is io.sleep(duration, clock), and
+  file and directory methods (std.Io.Dir, std.Io.File) take io as their first argument after the receiver.

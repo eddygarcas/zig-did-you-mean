@@ -24,6 +24,20 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.7.0</p>
+        <ul>
+            <li>Code written for an older Zig is updated by rules first, without the model: renamed builtins
+                (<code>@enumToInt</code>, two-argument casts), removed std functions (<code>std.mem.copy</code>,
+                <code>split</code>, <code>tokenize</code>, <code>sort.sort</code>), the old <code>for</code> index
+                capture, and containers that no longer keep their allocator, such as
+                <code>std.ArrayList(T).init(a)</code>, updated across the whole function.</li>
+            <li>Common habits from other languages are fixed the same way: <code>string</code>, <code>int</code>
+                or <code>char</code> as types, and <code>*p = x</code>.</li>
+            <li>An unused parameter is looked past: the code that should use it, such as I/O that now takes
+                <code>io</code>, is fixed instead. A fix never changes a function's parameters, which other files rely on.</li>
+            <li>The model is shown more of the real standard library: the declaration zig points at, what the
+                function's own parameters offer (<code>io.sleep</code>), and how to make the values they take.</li>
+        </ul>
         <p>0.6.0</p>
         <ul>
             <li>When no one-line fix works, the whole function is rewritten: code written for an older Zig, such as

@@ -225,7 +225,11 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         for (text in output.lineSequence()) {
             val ownLine = OWN_LINE.find(text)?.groupValues?.get(1)?.toInt()
             val message = text.substringAfter(": error: ", "")
-            val hint = text.substringAfter(": note: ", "")
+            // A note pointing into std (where a function is declared) keeps that place, for StdApi.
+            val hint = text.substringAfter(": note: ", "").let { note ->
+                val place = Regex("""/std/(\S+\.zig):(\d+):\d+$""").find(text.substringBefore(": note: "))
+                if (note.isEmpty() || place == null) note else "$note [std/${place.groupValues[1]}:${place.groupValues[2]}]"
+            }
             if (message.isNotEmpty()) {
                 elsewhere = message.takeIf { ownLine == null && "/std/" in text.substringBefore(": error: ") }
                 if (ownLine != null) found += ZigError(ownLine, message)
