@@ -37,6 +37,28 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
    They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
    "Don't suggest this again" forgets one, and Settings has a button to clear them all.
 
+## Skills: teaching the model your own fixes
+
+The model's context is small, so guides for particular mistakes are added to a prompt only when they
+apply. A skill is a Markdown file whose `when:` pattern (a regular expression) is matched against the
+error, zig's notes and the code around it:
+
+```markdown
+---
+when: no member named 'Timer'|std\.time\.Timer
+---
+Measure time with std.Io.Timestamp.now(io, .awake) before and after, then a.durationTo(b).
+```
+
+Put a project's own skills in `.zig-did-you-mean/skills/*.md` at the project root. They're read on every
+request, so edits apply at once. They come before the bundled ones (`src/main/resources/skills`), and
+can be committed so a team shares them. At most three skills are added to one prompt, the ones that
+match most. Write only what is true for the Zig you use: the compiler still checks every answer, but
+a wrong guide makes the model give up rather than find the right fix.
+
+Mechanical changes, where the old code says exactly what the new code is, belong in `Migrations.kt`
+instead: they're tried before the model, take under a second and need no guidance.
+
 To teach it something new, add a line to `zig-rules.md` (or a rule to `Migrations.kt`) and an example to
 `src/test/testData/mistakes`: `old_*` for code from an older Zig, `syntax_*` for habits from other
 languages, `new_*` for common mistakes.

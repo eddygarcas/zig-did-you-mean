@@ -24,6 +24,18 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.8.0</p>
+        <ul>
+            <li>Skills: short guides for one kind of mistake, given to the model only when the error or the
+                code calls for them, so they fit its small context. Seven are included (type info, I/O and
+                time, optionals, changed builtins, habits from Python, Go and C, strings, writers). A project
+                can add its own in <code>.zig-did-you-mean/skills/</code>.</li>
+            <li>More older code is updated without the model: renamed std functions (<code>debug.warn</code>,
+                <code>ascii.isAlpha</code>, <code>mem.trimLeft</code>, <code>math.min</code>, <code>std.rand</code>,
+                <code>ChildProcess</code>, <code>mem.page_size</code>, <code>popOrNull</code>), <code>@setCold</code>,
+                <code>@fieldParentPtr</code> with three arguments, and enum and union values that became
+                lowercase (<code>.Little</code>, <code>.C</code>, <code>@typeInfo(T).Struct</code>).</li>
+        </ul>
         <p>0.7.1</p>
         <ul>
             <li>Standard library names are shown to the model where they really are (<code>std.mem.Allocator.print</code>),

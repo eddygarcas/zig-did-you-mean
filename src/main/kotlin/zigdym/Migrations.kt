@@ -18,6 +18,34 @@ object Migrations {
         "@intToFloat" to "@floatFromInt", "@floatToInt" to "@intFromFloat", "@intToPtr" to "@ptrFromInt",
     )
 
+    /** std names that changed with the same arguments and meaning (the compiler still checks each). */
+    private val STD_RENAMED = listOf(
+        "std.debug.warn(" to "std.debug.print(", "std.ascii.isAlpha(" to "std.ascii.isAlphabetic(",
+        "std.ascii.isAlNum(" to "std.ascii.isAlphanumeric(", "std.mem.trimLeft(" to "std.mem.trimStart(",
+        "std.mem.trimRight(" to "std.mem.trimEnd(", "std.mem.splitBackwards(" to "std.mem.splitBackwardsSequence(",
+        "std.mem.tokenizeBackwards(" to "std.mem.tokenizeBackwardsAny(", "std.rand." to "std.Random.",
+        "std.ChildProcess" to "std.process.Child", "std.math.min(" to "@min(", "std.math.max(" to "@max(",
+        "std.mem.page_size" to "std.heap.pageSize()", ".popOrNull()" to ".pop()",
+        "@setCold(true)" to "@branchHint(.cold)",
+    )
+
+    /**
+     * Rewrites of [line] that the error [message] itself points to: an enum or union value that was
+     * renamed to lowercase (`.Little` is `.little`, `.Struct` is `.@"struct"` now).
+     */
+    fun forError(line: String, message: String): List<String> {
+        val tag = TAG_ERROR.find(message)?.groupValues?.get(1) ?: return emptyList()
+        if (!tag[0].isUpperCase() || ".$tag" !in line) return emptyList()
+        val lower = tag.replaceFirstChar { it.lowercase() }.let { if (it in KEYWORDS) "@\"$it\"" else it }
+        val snake = tag.replace(Regex("""(?<=[a-z0-9])([A-Z])"""), "_$1").lowercase().let { if (it in KEYWORDS) "@\"$it\"" else it }
+        val at = Regex("""\.${Regex.escape(tag)}\b""")
+        return listOf(lower, snake).distinct().map { at.replace(line, ".$it") }
+    }
+
+    private val TAG_ERROR = Regex("""(?:(?:enum|union) '.*' has no member|no field) named '(\w+)'""")
+    /** Lowercase tags that are keywords, written `.@"struct"`. */
+    private val KEYWORDS = setOf("struct", "enum", "union", "opaque", "fn", "anyframe", "error")
+
     /** Rewrites of one line; the first the compiler accepts is used. */
     fun line(line: String): List<String> {
         val (code, comment) = Suggester.splitComment(line)
@@ -41,6 +69,7 @@ object Migrations {
         c = c.replace("std.mem.split(", "std.mem.splitSequence(").replace("mem.split(", "mem.splitSequence(")
             .replace("std.mem.tokenize(", "std.mem.tokenizeAny(").replace("mem.tokenize(", "mem.tokenizeAny(")
             .replace("std.sort.sort(", "std.mem.sort(")
+        for ((old, new) in STD_RENAMED) c = c.replace(old, new)
             // Renamed in 0.14; later deprecated in turn, which the outdated-code check then points out.
             .replace("std.heap.GeneralPurposeAllocator(", "std.heap.DebugAllocator(")
         // for (items) |item, i| -> for (items, 0..) |item, i|
@@ -83,6 +112,10 @@ object Migrations {
         repeat(8) {
             val before = c
             c = call(c, "@alignCast") { args -> if (args.size == 2) "@alignCast(${args[1]})" else null }
+            // @fieldParentPtr(Parent, "field", ptr): the parent type now comes from the result type.
+            c = call(c, "@fieldParentPtr") { args ->
+                if (args.size != 3) null else if (wrap) "@as(*${args[0]}, @fieldParentPtr(${args[1]}, ${args[2]}))" else "@fieldParentPtr(${args[1]}, ${args[2]})"
+            }
             for ((old, new) in TYPED) {
                 c = call(c, old) { args ->
                     if (args.size != 2) null else if (wrap) "@as(${args[0]}, $new(${args[1]}))" else "$new(${args[1]})"

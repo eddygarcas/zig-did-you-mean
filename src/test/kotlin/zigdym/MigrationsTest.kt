@@ -22,6 +22,10 @@ class MigrationsTest {
         assertEquals(listOf("for (items, 0..) |item, i| s += item * i;"), Migrations.line("for (items) |item, i| s += item * i;"))
         assertTrue(Migrations.line("var list = std.ArrayListUnmanaged(u8){};").contains("var list: std.ArrayList(u8) = .empty;"))
         assertEquals(emptyList<String>(), Migrations.line("const x = 5;"))
+        assertEquals(listOf("return @fieldParentPtr(\"b\", p);", "return @as(*Pair, @fieldParentPtr(\"b\", p));"),
+            Migrations.line("return @fieldParentPtr(Pair, \"b\", p);"))
+        assertEquals(listOf("    std.debug.print(\"x\", .{});"), Migrations.line("    std.debug.warn(\"x\", .{});"))
+        assertEquals(listOf("return @min(a, b);"), Migrations.line("return std.math.min(a, b);"))
         assertTrue(Migrations.line("    var gpa = std.heap.GeneralPurposeAllocator(.{}){};").contains("    var gpa: std.heap.DebugAllocator(.{}) = .init;"))
         assertTrue(Migrations.line("    var gpa = std.heap.GeneralPurposeAllocator(.{}){};").contains("    var gpa = std.heap.SafeAllocator.init(std.heap.page_allocator, .{});"))
         assertEquals(listOf("pub fn first(name: []const u8) u8 {"), Migrations.line("pub fn first(name: string) u8 {"))
@@ -52,5 +56,26 @@ class MigrationsTest {
                 return out.toOwnedSlice(gpa);
             }
         """.trimIndent(), rewritten)
+    }
+
+    @Test
+    fun renamedTags() {
+        assertEquals(listOf("std.mem.writeInt(u32, b, v, .little);"),
+            Migrations.forError("std.mem.writeInt(u32, b, v, .Little);", "enum 'lang.Endian' has no member named 'Little'"))
+        assertEquals("return @typeInfo(T).@\"struct\".fields;",
+            Migrations.forError("return @typeInfo(T).Struct.fields;", "no field named 'Struct' in union 'lang.Type'").first()
+                .replace("@typeInfo(T).Struct", "@typeInfo(T).Struct"))
+        assertTrue(Migrations.forError("x == .ComptimeInt", "no field named 'ComptimeInt' in enum 'x'").contains("x == .comptime_int"))
+        assertEquals(emptyList<String>(), Migrations.forError("x.Foo", "use of undeclared identifier 'Foo'"))
+    }
+
+    @Test
+    fun stringsKeepTheirText() {
+        assertTrue(Suggester.keepsText("bufPrint(buf, \"hi {}\", .{name})", "bufPrint(buf, \"hi {s}\", .{name})"))
+        assertTrue(Suggester.keepsText("std.debug.println(\"hello\");", "std.debug.print(\"hello\\n\", .{});"))
+        assertTrue(Suggester.keepsText("@import(std)", "@import(\"std\")"))
+        assertTrue(Suggester.keepsText("var a = \"0\" ** 100;", "var a: [100]u8 = @splat('0');"))
+        assertTrue(!Suggester.keepsText("bufPrint(buf, \"hi {}\", .{name})", "bufPrint(buf, \"hi {s}??\", .{name})"))
+        assertTrue(!Suggester.keepsText("eql(u8, s, \"yes\")", "eql(u8, s, \"no\")"))
     }
 }

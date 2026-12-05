@@ -37,6 +37,7 @@ class Suggester(
     private val ollama: Ollama,
     private val store: FixStore? = null,
     private val onAnswer: (String) -> Unit = {}, // the model's raw answers, for scoring models
+    private val skills: List<Skill> = Skills.builtIn, // the project's own first
 ) {
 
     fun suggest(source: String, check: CheckResult, error: ZigError): Suggestion? {
@@ -50,6 +51,7 @@ class Suggester(
             if (FN_HEADER.containsMatchIn(original) && parameterNames(original) != parameterNames(replacement)) {
                 return null to "Keep the function's parameters as they are: other code calls it with them."
             }
+            if (!keepsText(original, replacement)) return null to KEEP_TEXT
             val fixed = lines.toMutableList().also { it[error.line - 1] = replacement }.joinToString("\n")
             val after = zig.check(fixed)
             if (zig.isFixed(check, after, error.line, original)) {
@@ -74,7 +76,7 @@ class Suggester(
         }
 
         // Mechanical updates of older code first: the model tends to repeat the old API it remembers.
-        for (candidate in Migrations.line(original)) {
+        for (candidate in Migrations.forError(original, error.message) + Migrations.line(original)) {
             val replacement = attempt(candidate.trimStart()).first ?: continue
             return Suggestion(error.line, original, replacement, MIGRATED, error.message)
         }
@@ -82,7 +84,7 @@ class Suggester(
 
         val messages = mutableListOf(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $SYSTEM$RULES"),
-            message("user", problem(check.stage, error) + api(error, excerpt(lines, error.line)) +
+            message("user", problem(check.stage, error) + api(error, excerpt(lines, error.line)) + notes(error, excerpt(lines, error.line)) +
                 "\n\nCode (wrong line marked >>):\n" + excerpt(lines, error.line)),
         )
         var lastProblem = ""
@@ -130,6 +132,7 @@ class Suggester(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $FUNCTION_SYSTEM$RULES"),
             message("user", problem(check.stage, error) +
                 (facts?.let { "\n\nFrom this Zig's standard library (use these, not what you remember):\n$it" } ?: "") +
+                notes(error, marked) +
                 "\n\nFixing only the marked line leaves: $lineProblem" +
                 (if (users.isNotEmpty()) "\n\nThese lines use `$declared` too; check each against the signatures above:\n$users" else "") +
                 "\n\nFunction (wrong line marked >>):\n$marked"),
@@ -144,6 +147,7 @@ class Suggester(
             val problem = when {
                 replacement.isBlank() || replacement == original -> "That does not change the function."
                 newLines.first().trim() != lines[function.start - 1].trim() -> "Keep the first line exactly as it is."
+                !keepsText(original, replacement) -> KEEP_TEXT
                 store?.isRejected(pattern.key, pattern.template(replacement)) == true -> "The programmer rejected that fix."
                 else -> {
                     val fixed = (lines.subList(0, function.start - 1) + newLines + lines.subList(function.end, lines.size)).joinToString("\n")
@@ -209,6 +213,10 @@ class Suggester(
         return null
     }
 
+    /** The skills for [error] in [code]: guides for this kind of mistake, chosen by what the error and code say. */
+    private fun notes(error: ZigError, code: String) =
+        Skills.prompt(Skills.select(skills, (listOf(error.message) + error.hints + code).joinToString("\n")))
+
     /** The real signatures of what [error] names, from the user's Zig: models remember older APIs. */
     private fun api(error: ZigError, code: String): String {
         val facts = runCatching { zig.stdApi?.facts(error.message, code, error.hints) }.getOrNull() ?: return ""
@@ -236,6 +244,22 @@ class Suggester(
             val open = line.indexOf('(').takeIf { it >= 0 } ?: return null
             val close = Migrations.matching(line, open) ?: return line.substring(open).filterNot(Char::isWhitespace)
             return line.substring(open, close + 1).filterNot(Char::isWhitespace)
+        }
+
+        private const val KEEP_TEXT = "Keep the text inside the strings as it is; only the {} placeholders may change."
+        private val STRING = Regex(""""(?:[^"\\]|\\.)*"""")
+        private val CHAR = Regex("""'([^'\\]|\\.)'""")
+        private val PLACEHOLDER = Regex("""\{[^{}]*}|\\n""")
+
+        /**
+         * Whether [replacement] keeps the text of [original]'s strings: the compiler can't tell `"hi {s}"`
+         * from `"hi {s}??"`. Format placeholders and line ends may change (`{}` to `{s}`, print adding `\n`).
+         */
+        fun keepsText(original: String, replacement: String): Boolean {
+            // A one-character string may become that character: "0" ** 100 is @splat('0').
+            val kept = STRING.findAll(replacement).map { PLACEHOLDER.replace(it.value, "") }.toList() +
+                CHAR.findAll(replacement).map { "\"" + it.groupValues[1] + "\"" }
+            return STRING.findAll(original).all { PLACEHOLDER.replace(it.value, "") in kept }
         }
 
         /** The parameters' names, in order: callers rely on them, while a type may be what is wrong (`name: string`). */

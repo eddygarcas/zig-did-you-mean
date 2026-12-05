@@ -223,7 +223,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     private fun request(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, errors: List<ZigError>) =
         scope.launch(Dispatchers.IO) {
             delay(TYPING_PAUSE_MS)
-            val suggester = Suggester(zig, DidYouMeanSettings.get().ollama(), store)
+            val skills = Skills.fromFolder(project.basePath?.let { java.io.File(it, Skills.PROJECT_FOLDER) }) + Skills.builtIn
+            val suggester = Suggester(zig, DidYouMeanSettings.get().ollama(), store, skills = skills)
             val lines = source.split("\n")
             for (error in errors) {
                 val result = try {
