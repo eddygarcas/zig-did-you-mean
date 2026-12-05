@@ -8,7 +8,13 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 4. Outdated code is found the same way: the plugin keeps a copy of your Zig's standard library
    (in the IDE's cache folder, about 20 MB per Zig version) in which everything documented as
    "Deprecated" fails to compile, quoting its note. Type-checking against it marks only real uses.
-5. Accepted fixes are saved with the line's names as blanks, so the same mistake is fixed again
+5. Working code that has a current way of writing it is found by rules in `Idioms.kt`, without
+   the model: `@memset` instead of a fill loop, `@splat`, no `@as` when the type is declared,
+   `.{ }` and decl literals when the type is known, plain conditions instead of `if (c) true else false`.
+   Each rewrite means the same as the original by construction. It is only shown if zig analyses
+   that line (a probe error placed before it must be reported) and still compiles with it.
+   Examples, with tests that must pass before and after, are in `src/test/testData/idioms`.
+6. Accepted fixes are saved with the line's names as blanks, so the same mistake is fixed again
    at once, without the model, even with other names. Values like `"0"` or `5` must match exactly.
    They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
    "Don't suggest this again" forgets one, and Settings has a button to clear them all.

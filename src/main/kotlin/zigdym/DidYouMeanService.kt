@@ -38,6 +38,14 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         },
     )
     private val jobs = ConcurrentHashMap<VirtualFile, Request>()
+    private val idiomJobs = ConcurrentHashMap<VirtualFile, Request>()
+
+    /** Checked rewrites from [Idioms]; empty = none of the candidates kept the file working. */
+    private val rewrites: MutableMap<String, Optional<Suggestion>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Optional<Suggestion>>() {
+            override fun removeEldestEntry(eldest: Map.Entry<String, Optional<Suggestion>>) = size > 500
+        },
+    )
     private class Request(val source: String, val job: Job)
     @Volatile private var warned = false
 
@@ -67,13 +75,61 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             else jobs[file] = Request(source, request(file, source, zig, check, missing))
         }
         val outdated = check.stage == Stage.OUTDATED
-        return all.take(MAX_OUTDATED).mapNotNull { error ->
+        val findings = all.take(MAX_OUTDATED).mapNotNull { error ->
             // The line may have moved since the answer was cached.
             val suggestion = if (error in known) answers[key(lines, error)]?.orElse(null)?.copy(line = error.line) else null
             if (suggestion == null && !outdated) return@mapNotNull null
-            Finding(error.line, lines[error.line - 1], error.message, outdated, suggestion)
+            Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
+        }
+        return findings + idioms(file, source, zig, check, findings.map { it.line }.toSet())
+    }
+
+    /**
+     * Lines that work but have a current way of writing them (see [Idioms]). Only for code that compiles;
+     * each rewrite is checked by the compiler in the background, and shown once it keeps the file working.
+     */
+    private fun idioms(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, taken: Set<Int>): List<Finding> {
+        if (check.stage < Stage.OUTDATED || !DidYouMeanSettings.get().state.suggestCurrentWay) {
+            idiomJobs.remove(file)?.job?.cancel()
+            return emptyList()
+        }
+        val lines = source.split("\n")
+        val matches = Idioms.find(lines).filter { it.line !in taken }.take(MAX_IDIOMS)
+        val (known, missing) = matches.partition { rewrites.containsKey(idiomKey(lines, it)) }
+        val running = idiomJobs[file]
+        if (running == null || !running.job.isActive || running.source != source) {
+            running?.job?.cancel()
+            if (missing.isEmpty()) idiomJobs.remove(file)
+            else idiomJobs[file] = Request(source, verify(file, source, zig, check, missing))
+        }
+        return known.mapNotNull { match ->
+            rewrites[idiomKey(lines, match)]?.orElse(null)?.let { Finding(match.line, match.original, null, true, it.copy(line = match.line)) }
         }
     }
+
+    private fun verify(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, matches: List<IdiomMatch>) =
+        scope.launch(Dispatchers.IO) {
+            delay(TYPING_PAUSE_MS)
+            val lines = source.split("\n")
+            for (match in matches) {
+                val pattern = Pattern.of(match.reason, match.original)
+                val accepted = runInterruptible {
+                    // Only a line zig actually checks can show that a rewrite compiles.
+                    if (!zig.analyses(source, match.line)) return@runInterruptible null
+                    match.candidates.firstOrNull { candidate ->
+                        if (store.isRejected(pattern.key, pattern.template(candidate))) return@firstOrNull false
+                        val after = zig.check(lines.toMutableList().also { it[match.line - 1] = candidate }.joinToString("\n"))
+                        zig.keepsWorking(check, after)
+                    }
+                }
+                rewrites[idiomKey(lines, match)] = Optional.ofNullable(
+                    accepted?.let { Suggestion(match.line, match.original, it, match.reason, match.reason) },
+                )
+                if (accepted != null) rehighlight(file)
+            }
+        }
+
+    private fun idiomKey(lines: List<String>, match: IdiomMatch) = "idiom\n" + Suggester.excerpt(lines, match.line)
 
     /** The std copy that shows outdated code, once built; it is built in the background on first use. */
     private fun outdatedStd(zig: String, dir: File?): OutdatedStd? {
@@ -135,8 +191,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     fun reject(file: VirtualFile, suggestion: Suggestion) {
         val pattern = Pattern.of(suggestion.error, suggestion.original)
         store.reject(pattern.key, pattern.template(suggestion.replacement))
-        synchronized(answers) {
-            answers.replaceAll { _, answer ->
+        for (cache in listOf(answers, rewrites)) synchronized(cache) {
+            cache.replaceAll { _, answer ->
                 if (answer.orElse(null)?.copy(line = suggestion.line) == suggestion) Optional.empty() else answer
             }
         }
@@ -149,7 +205,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     }
 
     @TestOnly
-    fun isBusy(file: VirtualFile) = jobs[file]?.job?.isActive == true
+    fun isBusy(file: VirtualFile) = jobs[file]?.job?.isActive == true || idiomJobs[file]?.job?.isActive == true
 
     @TestOnly
     fun isBuildingOutdatedStd() = BUILDING.isNotEmpty()
@@ -157,6 +213,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     @TestOnly
     fun forgetAnswers() {
         answers.clear()
+        rewrites.clear()
         lastLoad = 0
     }
 
@@ -177,6 +234,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         private val OUTDATED_STD = ConcurrentHashMap<String, OutdatedStd>()
         private val BUILDING: MutableSet<String> = ConcurrentHashMap.newKeySet()
         private const val MAX_OUTDATED = 20
+        private const val MAX_IDIOMS = 10
         private const val LOAD_EVERY_MS = 60_000L
 
         /** The model this plugin loaded, if any: only that one is unloaded when the IDE closes. */

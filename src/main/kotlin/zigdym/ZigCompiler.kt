@@ -59,6 +59,21 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     }
 
     /**
+     * True if zig analyses [line] (1-based) of [source]: zig skips code nothing uses, and a rewrite there
+     * would "compile" without being checked at all. A statement that fails to compile is put right before
+     * the line; it only fails if that spot is analysed (and is a statement, inside a function body).
+     */
+    fun analyses(source: String, line: Int): Boolean {
+        val lines = source.split("\n").toMutableList()
+        lines.add(line - 1, lines[line - 1].takeWhile { it.isWhitespace() } + "if (true) @compileError(\"$PROBE\");")
+        return check(lines.joinToString("\n")).errors.any { it.message == PROBE }
+    }
+
+    /** True if a rewrite of working code left it working: no new errors (or outdated uses) appeared. */
+    fun keepsWorking(before: CheckResult, after: CheckResult): Boolean =
+        after.stage >= before.stage && after.errors.all { it in before.errors }
+
+    /**
      * Type-checks the unsaved [source] among its project's other files: a temp folder mirrors the project
      * with symlinks, except for this one file. Nothing is written to the project itself.
      */
@@ -203,6 +218,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         val OWN_LINE = Regex("""<stdin>:(\d+):\d+""")
         val UNRESOLVED = Regex("no module named|unable to load|outside module path")
         const val RESTORE_ROUNDS = 40
+        const val PROBE = "zigdym-probe"
         val CAUSED_BY_FIX = Regex("undeclared identifier|unused|never mutated")
         const val FUNCTION_MARK = "if (true) @compileError(\"${OutdatedStd.MARK}"
         val ERROR_LINE = Regex("""^\S.*:\d+:\d+: error: """)

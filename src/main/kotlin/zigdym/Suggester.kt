@@ -3,8 +3,11 @@ package zigdym
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
-/** A problem on one line: a compile error with a suggestion, or [outdated] code with or without one so far. */
-data class Finding(val line: Int, val text: String, val message: String, val outdated: Boolean, val suggestion: Suggestion?)
+/**
+ * Something to show on one line: a compile error with a suggestion, or code that works but isn't the
+ * current way ([weak]), with or without a suggestion so far. [note] is shown under the suggestion.
+ */
+data class Finding(val line: Int, val text: String, val note: String?, val weak: Boolean, val suggestion: Suggestion?)
 
 /** [error] is the compiler's message for the line, which together with [original] identifies the saved fix. */
 data class Suggestion(val line: Int, val original: String, val replacement: String, val reason: String, val error: String)
@@ -110,7 +113,7 @@ class Suggester(private val zig: ZigCompiler, private val ollama: Ollama, privat
         }
 
         /** Splits off a trailing `//` comment that isn't inside a string or character literal. */
-        private fun splitComment(line: String): Pair<String, String?> {
+        fun splitComment(line: String): Pair<String, String?> {
             var quote: Char? = null
             var i = 0
             while (i < line.length) {

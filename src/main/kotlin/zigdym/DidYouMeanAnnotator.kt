@@ -36,10 +36,9 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             val range = document.lineRange(f.line, f.text) ?: continue
             val indent = f.text.length - f.text.trimStart().length
             val s = f.suggestion
-            // Outdated code works, so it gets a gentler mark than code that doesn't compile.
-            val severity = if (f.outdated) HighlightSeverity.WEAK_WARNING else HighlightSeverity.WARNING
-            val outdated = if (f.outdated) "Outdated: ${f.message}" else null
-            val message = listOfNotNull(s?.let { "Did you mean: ${it.replacement.trim()}" }, outdated, s?.reason?.ifBlank { null })
+            // Code that works but isn't the current way gets a gentler mark than code that doesn't compile.
+            val severity = if (f.weak) HighlightSeverity.WEAK_WARNING else HighlightSeverity.WARNING
+            val message = listOfNotNull(s?.let { "Did you mean: ${it.replacement.trim()}" }, f.note, s?.reason?.ifBlank { null })
                 .joinToString("\n")
             val annotation = holder.newAnnotation(severity, message).range(TextRange(range.startOffset + indent, range.endOffset))
             if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement)).withFix(RejectSuggestion(s))

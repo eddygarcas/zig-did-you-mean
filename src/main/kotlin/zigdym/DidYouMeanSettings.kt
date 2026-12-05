@@ -25,6 +25,7 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         /** After the last Zig edit; -1 keeps it until the IDE closes. */
         var keepLoadedMinutes = 30
         var checkOutdated = true
+        var suggestCurrentWay = true
     }
 
     fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
@@ -72,6 +73,11 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         row {
             checkBox("Point out outdated code").bindSelected(values::checkOutdated)
                 .comment("Code that compiles but uses what your Zig's standard library marks as deprecated.")
+        }
+        row {
+            checkBox("Suggest the current way of writing working code").bindSelected(values::suggestCurrentWay)
+                .comment("Such as @memset instead of a fill loop, or .{ } when the type is already known. " +
+                    "Only rewrites that mean the same and that the compiler accepts are shown.")
         }
         row("Saved fixes:") {
             val count = label(savedFixes())

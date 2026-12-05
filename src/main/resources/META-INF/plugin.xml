@@ -11,6 +11,8 @@
             <li>The Zig compiler checks every suggestion before you see it.</li>
             <li>Points out code that still compiles but uses what your Zig's standard library marks as deprecated,
                 such as <code>std.fmt.allocPrint</code>, and suggests the current way.</li>
+            <li>Suggests the current way of writing working code, such as <code>@memset</code> instead of a fill loop,
+                <code>@splat</code> for an array of one value, or <code>.{ }</code> when the type is already known.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
@@ -18,6 +20,14 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.4.0</p>
+        <ul>
+            <li>Suggests the current way of writing working code: @memset instead of a fill loop, @splat for an
+                array of one value, no @as when the type is already declared, .{ } and decl literals such as
+                <code>var list: std.ArrayList(u8) = .empty;</code> when the type is known, and plain conditions
+                instead of <code>if (c) true else false</code>. No model is needed. Each rewrite means the same as the
+                original, and is only shown when the compiler checks that line and accepts it.</li>
+        </ul>
         <p>0.3.1</p>
         <ul>
             <li>Fixes are no longer thrown away when the model drops a line's final comma or comment,

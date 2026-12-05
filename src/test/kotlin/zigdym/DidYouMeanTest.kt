@@ -192,6 +192,24 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertSuggested(source, "_pad", "_pad: [3]u8 = @splat(0), // zero padding", source.replace("[_]u8{0} ** 3", "@splat(0)"))
     }
 
+    fun testWorkingCodeGetsTheCurrentWayWithoutTheModel() {
+        val source = "pub fn f() [4]u8 {\n    var buf: [4]u8 = undefined;\n    for (&buf) |*b| b.* = 0; // clear\n    return buf;\n}\n"
+        val service = project.service<DidYouMeanService>()
+        myFixture.configureByText("main.zig", source)
+        myFixture.doHighlighting() // starts building the std copy, if needed
+        PlatformTestUtil.waitWithEventsDispatching("std copy never built", { !service.isBuildingOutdatedStd() }, 120)
+        highlightAndWait(source)
+
+        val mark = myFixture.doHighlighting().single { it.description?.startsWith("Did you mean: @memset") == true }
+        assertEquals(com.intellij.lang.annotation.HighlightSeverity.WEAK_WARNING, mark.severity)
+        assertTrue(mark.description, mark.description.contains("instead of a loop"))
+        assertEquals("no model needed", 0, requests.get())
+
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("for ("))
+        myFixture.launchAction(myFixture.findSingleIntention("Did you mean: @memset(&buf, 0); // clear"))
+        myFixture.checkResult(source.replace("for (&buf) |*b| b.* = 0;", "@memset(&buf, 0);"))
+    }
+
     fun testOtherFilesAreIgnored() {
         replies = listOf("x")
         myFixture.configureByText("notes.txt", broken)
