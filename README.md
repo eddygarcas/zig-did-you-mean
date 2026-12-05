@@ -5,7 +5,10 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
-4. Accepted fixes are saved with the line's names as blanks, so the same mistake is fixed again
+4. Outdated code is found the same way: the plugin keeps a copy of your Zig's standard library
+   (in the IDE's cache folder, about 20 MB per Zig version) in which everything documented as
+   "Deprecated" fails to compile, quoting its note. Type-checking against it marks only real uses.
+5. Accepted fixes are saved with the line's names as blanks, so the same mistake is fixed again
    at once, without the model, even with other names. Values like `"0"` or `5` must match exactly.
    They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
    "Don't suggest this again" forgets one, and Settings has a button to clear them all.
@@ -26,7 +29,9 @@ after the last edit (30 minutes by default). It uses the graphics memory the who
 
 ## Limits
 
-- Each suggestion replaces one line.
+- Each suggestion replaces one line. Outdated code that needs several lines changed is marked without a fix.
+- Deprecated constants that the standard library still uses itself (such as `std.debug.runtime_safety`)
+  can't be marked, because breaking them would break the standard library.
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
 

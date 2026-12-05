@@ -166,6 +166,25 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertEquals(0.0, bodies.last().second["keep_alive"])
     }
 
+    fun testOutdatedCodeIsPointedOutAndFixed() {
+        val source = "const std = @import(\"std\");\npub fn f(b: []u8) ![]u8 {\n    return std.fmt.bufPrint(b, \"{d}\", .{1});\n}\n"
+        replies = listOf("return std.mem.print(b, \"{d}\", .{1});")
+        val service = project.service<DidYouMeanService>()
+        myFixture.configureByText("main.zig", source)
+        myFixture.doHighlighting() // starts building the std copy
+        PlatformTestUtil.waitWithEventsDispatching("std copy never built", { !service.isBuildingOutdatedStd() }, 120)
+        highlightAndWait(source)
+
+        val mark = myFixture.doHighlighting().single { it.description?.contains("Outdated: ") == true }
+        assertEquals(com.intellij.lang.annotation.HighlightSeverity.WEAK_WARNING, mark.severity)
+        assertTrue(mark.description, mark.description.contains("Deprecated in favor of `mem.print`."))
+        assertTrue(mark.description, mark.description.startsWith("Did you mean: return std.mem.print("))
+
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("bufPrint"))
+        myFixture.launchAction(myFixture.findSingleIntention("Did you mean: return std.mem.print(b, \"{d}\", .{1});"))
+        myFixture.checkResult(source.replace("std.fmt.bufPrint(", "std.mem.print("))
+    }
+
     fun testOtherFilesAreIgnored() {
         replies = listOf("x")
         myFixture.configureByText("notes.txt", broken)

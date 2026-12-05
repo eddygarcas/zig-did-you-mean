@@ -14,7 +14,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
 import java.io.File
 
-class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Suggestion>>() {
+class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Finding>>() {
     class Input(val project: Project, val file: VirtualFile, val source: String)
 
     // The default implementation skips files with syntax errors, which are exactly the ones we want.
@@ -24,22 +24,26 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Su
         return Input(file.project, virtualFile, editor.document.text)
     }
 
-    override fun doAnnotate(input: Input): List<Suggestion> {
+    override fun doAnnotate(input: Input): List<Finding> {
         val zig = DidYouMeanSettings.get().findZig() ?: return emptyList()
         val onDisk = File(input.file.path).takeIf { it.isFile }
-        return input.project.service<DidYouMeanService>().suggestions(input.file, input.source, ZigCompiler(zig, onDisk))
+        return input.project.service<DidYouMeanService>().findings(input.file, input.source, zig, onDisk)
     }
 
-    override fun apply(file: PsiFile, suggestions: List<Suggestion>, holder: AnnotationHolder) {
+    override fun apply(file: PsiFile, findings: List<Finding>, holder: AnnotationHolder) {
         val document = file.viewProvider.document ?: return
-        for (s in suggestions) {
-            val range = document.lineRange(s.line, s.original) ?: continue
-            val indent = s.original.length - s.original.trimStart().length
-            holder.newAnnotation(HighlightSeverity.WARNING, "Did you mean: ${s.replacement.trim()}\n${s.reason}")
-                .range(TextRange(range.startOffset + indent, range.endOffset))
-                .withFix(ApplySuggestion(s.line, s.original, s.replacement))
-                .withFix(RejectSuggestion(s))
-                .create()
+        for (f in findings) {
+            val range = document.lineRange(f.line, f.text) ?: continue
+            val indent = f.text.length - f.text.trimStart().length
+            val s = f.suggestion
+            // Outdated code works, so it gets a gentler mark than code that doesn't compile.
+            val severity = if (f.outdated) HighlightSeverity.WEAK_WARNING else HighlightSeverity.WARNING
+            val outdated = if (f.outdated) "Outdated: ${f.message}" else null
+            val message = listOfNotNull(s?.let { "Did you mean: ${it.replacement.trim()}" }, outdated, s?.reason?.ifBlank { null })
+                .joinToString("\n")
+            val annotation = holder.newAnnotation(severity, message).range(TextRange(range.startOffset + indent, range.endOffset))
+            if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement)).withFix(RejectSuggestion(s))
+            annotation.create()
         }
     }
 }

@@ -41,6 +41,32 @@ class ZigProjectTest {
         assertEquals(listOf(3), result.errors.map { it.line })
     }
 
+    private val std = OutdatedStd(zig, File("build/outdated-std").absoluteFile)
+    private fun checkWithCopy(source: String) = ZigCompiler(zig, File(project(), "src/a/b.zig"), std).check(source)
+
+    @Test fun `with the std copy, ordinary code stays clean`() {
+        val source = "const std = @import(\"std\");\npub fn f(a: []const u8, xs: []const u32) u32 {\n" +
+            "    std.debug.print(\"{s}\\n\", .{a});\n    var s: u32 = 0;\n    for (xs) |x| s += x;\n" +
+            "    if (std.mem.eql(u8, a, \"x\")) s += 1;\n    return s;\n}\n"
+        assertEquals(CheckResult(Stage.CLEAN, emptyList()), checkWithCopy(source))
+    }
+
+    @Test fun `with the std copy, type errors are still found through imports`() {
+        val result = checkWithCopy("const util = @import(\"../util.zig\");\npub fn f() u32 {\n    return util.opt();\n}\n")
+        assertEquals(Stage.TYPES, result.stage)
+        assertEquals(listOf(3), result.errors.map { it.line })
+    }
+
+    @Test fun `with the std copy, outdated code in another project file is not blamed on this one`() {
+        val root = project()
+        File(root, "src/old.zig").writeText(
+            "const std = @import(\"std\");\npub fn show(b: []u8) ![]u8 {\n    return std.fmt.bufPrint(b, \"{d}\", .{1});\n}\n",
+        )
+        val result = ZigCompiler(zig, File(root, "src/a/b.zig"), std)
+            .check("const old = @import(\"../old.zig\");\npub fn f(b: []u8) ![]u8 {\n    return old.show(b);\n}\n")
+        assertEquals(Stage.CLEAN, result.stage)
+    }
+
     @Test fun `the project is left exactly as it was`() {
         val root = project()
         fun snapshot() = root.walk().filter { it != root }.associate { it.relativeTo(root).path to if (it.isFile) it.readText() else null }

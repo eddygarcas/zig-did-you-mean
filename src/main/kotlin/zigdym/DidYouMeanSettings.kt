@@ -9,6 +9,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.bindItem
+import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.EnvironmentUtil
@@ -23,6 +24,7 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var zigPath = ""
         /** After the last Zig edit; -1 keeps it until the IDE closes. */
         var keepLoadedMinutes = 30
+        var checkOutdated = true
     }
 
     fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
@@ -66,6 +68,10 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         }
         row("Zig executable:") {
             textField().bindText(values::zigPath).align(AlignX.FILL).comment("Leave empty to find it automatically.")
+        }
+        row {
+            checkBox("Point out outdated code").bindSelected(values::checkOutdated)
+                .comment("Code that compiles but uses what your Zig's standard library marks as deprecated.")
         }
         row("Saved fixes:") {
             val count = label(savedFixes())

@@ -7,3 +7,6 @@
 - Casts take one argument and use the result type: const b: u8 = @intCast(a);
 - Loops: for (items) |item| { }  and for (0..n) |i| { }
 - Optionals: orelse, .?, if (opt) |v|. Errors: try, catch.
+- std.ArrayList has no allocator inside: `var list: std.ArrayList(u8) = .empty;`, then pass it to calls:
+  list.append(gpa, x), list.deinit(gpa). There is no ArrayList(T).init(allocator).
+- For a deprecated name, use the replacement the standard library's note names, and keep the rest of the line.

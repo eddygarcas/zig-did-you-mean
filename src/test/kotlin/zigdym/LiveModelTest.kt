@@ -16,7 +16,7 @@ class LiveModelTest {
         val models = System.getenv("ZIGDYM_MODELS")?.split(",").orEmpty()
         assumeTrue("ZIGDYM_MODELS is not set", models.isNotEmpty())
         val report = File("build/live-models.txt").apply { writeText("") }
-        val zig = ZigCompiler("zig")
+        val zig = ZigCompiler("zig", null, OutdatedStdTest.STD)
         for (model in models) {
             val suggester = Suggester(zig, Ollama("http://localhost:11434", model, "10m"))
             val results = File("src/test/testData/mistakes").listFiles()!!.sorted().map { file ->

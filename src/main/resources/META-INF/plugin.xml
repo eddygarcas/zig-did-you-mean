@@ -9,6 +9,8 @@
         <ul>
             <li>Suggestions come from an AI model running on your own computer through <a href="https://ollama.com">Ollama</a>.</li>
             <li>The Zig compiler checks every suggestion before you see it.</li>
+            <li>Points out code that still compiles but uses what your Zig's standard library marks as deprecated,
+                such as <code>std.fmt.allocPrint</code>, and suggests the current way.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
@@ -16,6 +18,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.3.0</p>
+        <ul>
+            <li>Points out outdated code: code that compiles but uses what your Zig's standard library marks as
+                deprecated. The compiler finds these, so only real uses are marked, and a fix is suggested when
+                one fits on the line. Can be turned off in the settings.</li>
+        </ul>
         <p>0.2.0</p>
         <ul>
             <li>Saves accepted fixes and reuses them for the same mistake, without waiting for the model.</li>

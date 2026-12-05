@@ -9,19 +9,34 @@ import java.util.concurrent.TimeUnit
 /** [line] is 1-based, as printed by zig. [hints] are the compiler's notes, e.g. "consider using 'const'". */
 data class ZigError(val line: Int, val message: String, val hints: List<String> = emptyList())
 
-/** The compiler stops at the first stage that fails, so errors of a later stage are hidden until then. */
-enum class Stage { PARSE, AST, TYPES, CLEAN }
+/**
+ * The compiler stops at the first stage that fails, so errors of a later stage are hidden until then.
+ * OUTDATED code compiles, but uses std declarations documented as deprecated.
+ */
+enum class Stage { PARSE, AST, TYPES, OUTDATED, CLEAN }
 
 data class CheckResult(val stage: Stage, val errors: List<ZigError>)
 
-/** [file] is where the checked source lives on disk, if anywhere; its own content there is ignored. */
-class ZigCompiler(private val zig: String, private val file: File? = null) {
+/**
+ * [file] is where the checked source lives on disk, if anywhere; its own content there is ignored.
+ * With [outdated], code that compiles is also checked for deprecated std declarations.
+ */
+class ZigCompiler(private val zig: String, private val file: File? = null, private val outdated: OutdatedStd? = null) {
 
     fun version(): String = run("", "version", capture = ProcessBuilder::redirectOutput).trim()
 
     fun check(source: String): CheckResult {
         errors(run(source, "fmt", "--stdin")).ifNotEmpty { return CheckResult(Stage.PARSE, it) }
         errors(run(source, "ast-check")).ifNotEmpty { return CheckResult(Stage.AST, it) }
+        val lib = outdated?.lib()
+        if (lib != null) {
+            val (old, types) = errors(typeCheck(source, lib)).partition { it.message.startsWith(OutdatedStd.MARK) }
+            // Type errors are confirmed with the real std, in case the copy caused them.
+            if (types.isEmpty()) {
+                if (old.isEmpty()) return CheckResult(Stage.CLEAN, emptyList())
+                return CheckResult(Stage.OUTDATED, old.map { it.copy(message = it.message.removePrefix(OutdatedStd.MARK)) })
+            }
+        }
         errors(typeCheck(source)).ifNotEmpty { return CheckResult(Stage.TYPES, it) }
         return CheckResult(Stage.CLEAN, emptyList())
     }
@@ -43,7 +58,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null) {
      * Type-checks the unsaved [source] among its project's other files: a temp folder mirrors the project
      * with symlinks, except for this one file. Nothing is written to the project itself.
      */
-    private fun typeCheck(source: String): String {
+    private fun typeCheck(source: String, lib: File? = null): String {
         val root = file?.let { f -> generateSequence(f.parentFile) { it.parentFile }.firstOrNull { File(it, "build.zig").exists() } ?: f.parentFile }
         val path = if (root == null) "check.zig" else file.relativeTo(root).invariantSeparatorsPath
         val temp = Files.createTempDirectory("zigdym")
@@ -55,18 +70,64 @@ class ZigCompiler(private val zig: String, private val file: File? = null) {
             // Zig only analyses code that is referenced, so reference every public declaration.
             val main = temp.resolve("root.zig")
             Files.writeString(main, "test { @import(\"std\").testing.refAllDecls(@import(\"p/$path\")); }\n")
-            val output = run(
-                "", "test", "-fno-emit-bin", "--test-no-exec", "-freference-trace=10",
-                "--cache-dir", temp.resolve("cache").toString(), main.toString(),
-            )
-            // Packages from build.zig.zon aren't known here, so errors could be false alarms.
-            if (UNRESOLVED.containsMatchIn(output)) return ""
-            return output.replace('\\', '/').replace("${temp.fileName}/p/$path:", "$OWN:")
+            val args = listOf("test", "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp.resolve("cache").toString())
+            repeat(RESTORE_ROUNDS) {
+                val output = if (lib == null) {
+                    run("", *(args + listOf("-freference-trace=10", main.toString())).toTypedArray())
+                } else {
+                    // A long trace shows whether a deprecated use inside std lies on the path from the user's code.
+                    run("", *(args + listOf("-freference-trace=40", "--zig-lib-dir", lib.path, main.toString())).toTypedArray())
+                }
+                // Packages from build.zig.zon aren't known here, so errors could be false alarms.
+                if (UNRESOLVED.containsMatchIn(output)) return ""
+                val own = output.replace('\\', '/').replace("${temp.fileName}/p/$path:", "$OWN:")
+                if (lib == null) return own
+                val (kept, restored) = deprecations(own, lib.absoluteFile, temp.resolve("p"))
+                if (!restored) return kept
+            }
+            return "" // std kept needing repairs: report nothing rather than something wrong
         } catch (_: IOException) {
             return "" // e.g. Windows without permission to create symlinks: syntax checks still work
         } finally {
             deleteWithoutFollowingLinks(temp)
         }
+    }
+
+    /**
+     * Sorts the deprecation errors in [output]: a use in the user's own file is kept (its trace starts there);
+     * a use inside std that gets in the way is undone in the copy, after which the caller runs again
+     * ("restored"); any other use (inside std, or in other project files) is dropped.
+     */
+    private fun deprecations(output: String, libDir: File, mirrorDir: Path): Pair<String, Boolean> {
+        // zig prints paths below its working directory as relative paths.
+        val workDir = file?.parentFile ?: File("").absoluteFile
+        fun absolute(path: String) = File(path).let { if (it.isAbsolute) it else File(workDir, path) }.toPath().normalize()
+        val lib = libDir.toPath().normalize()
+        val mirror = mirrorDir.normalize()
+        val kept = StringBuilder()
+        var restored = false
+        val blocks = output.lines().fold(mutableListOf<MutableList<String>>()) { blocks, line ->
+            if (ERROR_LINE.containsMatchIn(line) || blocks.isEmpty()) blocks += mutableListOf(line) else blocks.last() += line
+            blocks
+        }
+        for (block in blocks) {
+            val error = DEPRECATION.find(block.first())
+            if (error == null) { block.forEach { kept.append(it).append('\n') }; continue }
+            val frames = block.mapNotNull { FRAME.find(it)?.groupValues?.get(1) }
+            val first = frames.firstOrNull() ?: continue
+            fun inLib(frame: String) = OWN !in frame && absolute(frame.substringBeforeLast(':').substringBeforeLast(':')).startsWith(lib)
+            fun isUser(frame: String) = OWN in frame || absolute(frame).startsWith(mirror)
+            when {
+                OWN in first -> block.forEach { kept.append(it).append('\n') }
+                // A failing constant breaks whatever depends on it (std.Options, say), even off the user's
+                // path; a failing function body only fails that function, so it is kept unless on the path.
+                inLib(first) && (block.none { FUNCTION_MARK in it } || frames.any(::isUser)) -> {
+                    outdated?.restore(lib.toFile(), absolute(error.groupValues[1]).toFile(), error.groupValues[2].toInt())
+                    restored = true
+                }
+            }
+        }
+        return kept.toString() to restored
     }
 
     /** Links every entry next to the folders and file on [path], which are left out. */
@@ -137,5 +198,10 @@ class ZigCompiler(private val zig: String, private val file: File? = null) {
         const val OWN = "<stdin>"
         val OWN_LINE = Regex("""<stdin>:(\d+):\d+""")
         val UNRESOLVED = Regex("no module named|unable to load|outside module path")
+        const val RESTORE_ROUNDS = 40
+        const val FUNCTION_MARK = "if (true) @compileError(\"${OutdatedStd.MARK}"
+        val ERROR_LINE = Regex("""^\S.*:\d+:\d+: error: """)
+        val DEPRECATION = Regex("""^(.*):(\d+):\d+: error: ${OutdatedStd.MARK}""")
+        val FRAME = Regex("""^\s+\S.*?: (\S.*:\d+:\d+)$""")
     }
 }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.jetbrains.annotations.TestOnly
+import java.io.File
 import java.io.IOException
 import java.util.Collections
 import java.util.Optional
@@ -39,9 +40,13 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     private class Request(val source: String, val job: Job)
     @Volatile private var warned = false
 
-    /** Returns the suggestions known now; missing ones are computed and the file is then re-highlighted. */
-    fun suggestions(file: VirtualFile, source: String, zig: ZigCompiler): List<Suggestion> {
+    /**
+     * Returns what is known now: suggestions, and outdated code (flagged at once, as std documents it).
+     * Missing suggestions are computed in the background and the file is then re-highlighted.
+     */
+    fun findings(file: VirtualFile, source: String, zigPath: String, onDisk: File?): List<Finding> {
         loadModel()
+        val zig = ZigCompiler(zigPath, onDisk, outdatedStd(zigPath))
         val check = try {
             zig.check(source)
         } catch (e: IOException) {
@@ -49,7 +54,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             return emptyList()
         }
         val lines = source.split("\n")
-        val errors = check.errors.distinctBy { it.line }.take(MAX_ERRORS)
+        val all = check.errors.distinctBy { it.line }
+        val errors = all.take(MAX_ERRORS)
         val (known, missing) = errors.partition { answers.containsKey(key(lines, it)) }
 
         // Highlighting also re-runs without edits; only new text makes a running request obsolete.
@@ -59,8 +65,31 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             if (missing.isEmpty()) jobs.remove(file)
             else jobs[file] = Request(source, request(file, source, zig, check, missing))
         }
-        // The line may have moved since the answer was cached.
-        return known.mapNotNull { answers[key(lines, it)]?.orElse(null)?.copy(line = it.line) }
+        val outdated = check.stage == Stage.OUTDATED
+        return all.take(MAX_OUTDATED).mapNotNull { error ->
+            // The line may have moved since the answer was cached.
+            val suggestion = if (error in known) answers[key(lines, error)]?.orElse(null)?.copy(line = error.line) else null
+            if (suggestion == null && !outdated) return@mapNotNull null
+            Finding(error.line, lines[error.line - 1], error.message, outdated, suggestion)
+        }
+    }
+
+    /** The std copy that shows outdated code, once built; it is built in the background on first use. */
+    private fun outdatedStd(zig: String): OutdatedStd? {
+        if (!DidYouMeanSettings.get().state.checkOutdated) return null
+        val std = OUTDATED_STD.computeIfAbsent(zig) {
+            OutdatedStd(it, PathManager.getSystemDir().resolve("zig-did-you-mean/outdated-std").toFile())
+        }
+        if (std.isReady()) return std
+        if (BUILDING.add(zig)) scope.launch(Dispatchers.IO) {
+            try {
+                std.lib()
+            } finally {
+                BUILDING.remove(zig)
+            }
+            withContext(Dispatchers.EDT) { if (!project.isDisposed) DaemonCodeAnalyzer.getInstance(project).restart("Outdated-code check ready") }
+        }
+        return null
     }
 
     private fun request(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, errors: List<ZigError>) =
@@ -119,6 +148,9 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     fun isBusy(file: VirtualFile) = jobs[file]?.job?.isActive == true
 
     @TestOnly
+    fun isBuildingOutdatedStd() = BUILDING.isNotEmpty()
+
+    @TestOnly
     fun forgetAnswers() {
         answers.clear()
         lastLoad = 0
@@ -138,6 +170,9 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
 
     companion object {
         @Volatile private var lastLoad = 0L
+        private val OUTDATED_STD = ConcurrentHashMap<String, OutdatedStd>()
+        private val BUILDING: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        private const val MAX_OUTDATED = 20
         private const val LOAD_EVERY_MS = 60_000L
 
         /** The model this plugin loaded, if any: only that one is unloaded when the IDE closes. */

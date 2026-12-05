@@ -3,6 +3,9 @@ package zigdym
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 
+/** A problem on one line: a compile error with a suggestion, or [outdated] code with or without one so far. */
+data class Finding(val line: Int, val text: String, val message: String, val outdated: Boolean, val suggestion: Suggestion?)
+
 /** [error] is the compiler's message for the line, which together with [original] identifies the saved fix. */
 data class Suggestion(val line: Int, val original: String, val replacement: String, val reason: String, val error: String)
 
@@ -37,7 +40,7 @@ class Suggester(private val zig: ZigCompiler, private val ollama: Ollama, privat
 
         val messages = mutableListOf(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $SYSTEM$RULES"),
-            message("user", "Compiler error:\n${(listOf(error.message) + error.hints).joinToString("\n")}\n\nCode (wrong line marked >>):\n${excerpt(lines, error.line)}"),
+            message("user", problem(check.stage, error) + "\n\nCode (wrong line marked >>):\n" + excerpt(lines, error.line)),
         )
         repeat(ATTEMPTS) { round ->
             // Retries get some randomness, or the model tends to repeat itself.
@@ -78,6 +81,14 @@ class Suggester(private val zig: ZigCompiler, private val ollama: Ollama, privat
         )
 
         private fun message(role: String, content: String) = mapOf("role" to role, "content" to content)
+
+        private fun problem(stage: Stage, error: ZigError) =
+            if (stage == Stage.OUTDATED) {
+                "This line compiles, but uses something the standard library marks as deprecated. " +
+                    "Rewrite it the current way. The standard library's note:\n${error.message}"
+            } else {
+                "Compiler error:\n" + (listOf(error.message) + error.hints).joinToString("\n")
+            }
 
         /** Models often drop the final ';' of a statement, which would make a good fix fail to compile. */
         fun restoreSemicolon(code: String, original: String): String {
