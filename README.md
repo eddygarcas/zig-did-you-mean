@@ -5,6 +5,10 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
+   The model is shown the real signatures, read from your Zig's std (`StdApi.kt`), of the types the
+   error names, so it doesn't rely on older APIs it remembers. When no one-line fix works, it
+   rewrites the whole function, keeping its first line; that is shown only if the file then compiles
+   with nothing new broken elsewhere.
 4. Outdated code is found the same way: the plugin keeps a copy of your Zig's standard library
    (in the IDE's cache folder, about 20 MB per Zig version) in which everything documented as
    "Deprecated" fails to compile, quoting its note. Type-checking against it marks only real uses.
@@ -45,7 +49,7 @@ after the last edit (30 minutes by default). It uses the graphics memory the who
 
 ## Limits
 
-- Each suggestion replaces one line. Outdated code that needs several lines changed is marked without a fix.
+- A suggestion replaces one line, or a whole function of up to 60 lines when no one-line fix works.
 - A review suggestion compiles, but may not do exactly the same: read it before applying it.
 - When the standard library uses a deprecated declaration in a way the plugin can't point at its
   twin (the name isn't on the line zig reports), that declaration is no longer marked.

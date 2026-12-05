@@ -87,7 +87,10 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         val outdated = check.stage == Stage.OUTDATED
         val findings = all.take(MAX_OUTDATED).mapNotNull { error ->
             // The line may have moved since the answer was cached.
-            val suggestion = if (error in known) answers[key(lines, error)]?.orElse(null)?.copy(line = error.line) else null
+            val suggestion = if (error in known) answers[key(lines, error)]?.orElse(null)?.let { it.copy(line = error.line - it.offset) }
+                // A function fix may reach past the lines the cache key covers.
+                ?.takeIf { it.line >= 1 && lines.drop(it.line - 1).take(it.original.count { c -> c == '\n' } + 1).joinToString("\n") == it.original }
+            else null
             if (suggestion == null && !outdated) return@mapNotNull null
             Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
         }

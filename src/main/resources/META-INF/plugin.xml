@@ -9,6 +9,8 @@
         <ul>
             <li>Suggestions come from an AI model running on your own computer through <a href="https://ollama.com">Ollama</a>.</li>
             <li>The Zig compiler checks every suggestion before you see it.</li>
+            <li>When code written for an older Zig needs several lines changed together, the whole function is
+                rewritten, using the real signatures from your Zig's standard library.</li>
             <li>Points out code that still compiles but uses what your Zig's standard library marks as deprecated,
                 such as <code>std.fmt.allocPrint</code>, and suggests the current way.</li>
             <li>Suggests the current way of writing working code, such as <code>@memset</code> instead of a fill loop,
@@ -22,6 +24,15 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.6.0</p>
+        <ul>
+            <li>When no one-line fix works, the whole function is rewritten: code written for an older Zig, such as
+                <code>std.ArrayList(Row).init(allocator)</code> followed by <code>append(x)</code> and
+                <code>deinit()</code>, is updated everywhere it needs to be. The signature is kept, and the compiler
+                must accept the result. Alt+Enter shows the change before applying it.</li>
+            <li>The model is shown the real signatures from your Zig's standard library for the types an error or a
+                deprecation note names, instead of relying on what it remembers.</li>
+        </ul>
         <p>0.5.1</p>
         <ul>
             <li>Outdated code stays marked in every project: when the standard library itself uses something

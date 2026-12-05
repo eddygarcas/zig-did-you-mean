@@ -18,10 +18,14 @@ class LiveModelTest {
         val report = File("build/live-models.txt").apply { writeText("") }
         val zig = ZigCompiler("zig", null, OutdatedStdTest.STD)
         for (model in models) {
-            val suggester = Suggester(zig, Ollama("http://localhost:11434", model, "10m"))
-            val results = File("src/test/testData/mistakes").listFiles()!!.sorted().map { file ->
+            var raw = ""
+            val suggester = Suggester(zig, Ollama("http://localhost:11434", model, "10m"), onAnswer = { raw += it + "\n" })
+            val only = System.getenv("ZIGDYM_ONLY")?.split(",") // file names, to look into a few
+            val results = File("src/test/testData/mistakes").listFiles()!!.sorted()
+                .filter { only == null || it.nameWithoutExtension in only }.map { file ->
                 val (source, hidden) = file.readText().split("// ---- hidden from the model\n")
                 val check = zig.check(source)
+                raw = ""
                 val start = System.nanoTime()
                 val suggestion = check.errors.firstOrNull()?.let { suggester.suggest(source, check, it) }
                 val seconds = (System.nanoTime() - start) / 1e9
@@ -33,6 +37,7 @@ class LiveModelTest {
                 }
                 report.appendText("%-18s %-13s %5.1fs  %s\n".format(
                     file.nameWithoutExtension, verdict, seconds, suggestion?.replacement?.trim() ?: check.errors.firstOrNull()?.message))
+                if (verdict != "OK" && System.getenv("ZIGDYM_ONLY") != null) report.appendText(raw)
                 verdict
             }
             report.appendText("== $model: ${results.groupingBy { it }.eachCount()}\n\n")

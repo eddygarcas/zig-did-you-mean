@@ -24,6 +24,9 @@ class DidYouMeanTest : BasePlatformTestCase() {
     /** What the model answers when asked to review a function. */
     private var review = """{"changes": []}"""
     private val reviews = AtomicInteger()
+    /** What the model answers when asked to rewrite a whole function. */
+    private var functionReply = ""
+
     private val bodies = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Map<*, *>>>())
 
     override fun setUp() {
@@ -40,6 +43,8 @@ class DidYouMeanTest : BasePlatformTestCase() {
             val content = if ("You review" in request["messages"].toString()) {
                 reviews.incrementAndGet()
                 review
+            } else if ("Return the whole function" in request["messages"].toString()) {
+                Gson().toJson(mapOf("function" to functionReply, "reason" to "ArrayList takes the allocator in each call."))
             } else {
                 val reply = replies[minOf(requests.getAndIncrement(), replies.lastIndex)]
                 Gson().toJson(mapOf("replacement" to reply, "reason" to "because"))
@@ -257,6 +262,35 @@ class DidYouMeanTest : BasePlatformTestCase() {
         highlightAndWait()
         assertTrue(suggested("Did you mean: return @max(x, y);\n${DidYouMeanService.REVIEW_NOTE}\n`@max` returns the larger of `x` and `y`."))
         assertEquals(1, reviews.get())
+    }
+
+    /** As a programmer used to older Zig writes it: no one line can be fixed on its own. */
+    fun testWholeFunctionIsRewrittenWhenNoOneLineFixWorks() {
+        val source = """
+            const std = @import("std");
+            const Row = struct { n: u32 };
+            pub fn count(allocator: std.mem.Allocator) !usize {
+                var rows = try std.ArrayList(Row).init(allocator);
+                defer rows.deinit();
+                try rows.append(.{ .n = 1 });
+                return rows.items.len;
+            }
+
+        """.trimIndent()
+        val fixed = source.replace("try std.ArrayList(Row).init(allocator)", "std.ArrayList(Row).empty")
+            .replace("rows.deinit()", "rows.deinit(allocator)").replace("rows.append(.{", "rows.append(allocator, .{")
+        replies = listOf("var rows = std.ArrayList(Row).empty;") // leaves allocator unused, so it's rejected
+        // The model leaves out the indentation; the function's own is kept.
+        functionReply = listOf(
+            "pub fn count(allocator: std.mem.Allocator) !usize {",
+            "var rows = std.ArrayList(Row).empty;",
+            "defer rows.deinit(allocator);",
+            "try rows.append(allocator, .{ .n = 1 });",
+            "return rows.items.len;",
+            "}",
+        ).joinToString("\n")
+        assertSuggested(source, "init(", "rewrite count the current way (3 lines change)", fixed)
+        assertTrue("one-line fixes were tried first", requests.get() >= 3)
     }
 
     fun testOtherFilesAreIgnored() {

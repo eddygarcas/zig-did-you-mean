@@ -25,6 +25,18 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
 
     fun version(): String = run("", "version", capture = ProcessBuilder::redirectOutput).trim()
 
+    /** The standard library of the zig that runs here (version managers pick it per project). */
+    val stdApi: StdApi? by lazy {
+        val dir = file?.parentFile ?: File("").absoluteFile
+        val output = run("", "env", capture = ProcessBuilder::redirectOutput)
+        val lib = Regex("""\.lib_dir = "((?:\\.|[^"\\])*)"""").find(output)?.groupValues?.get(1)?.replace("\\\\", "\\")
+            ?.let { File(it).let { f -> if (f.isAbsolute) f else File(dir, f.path) } }
+        lib?.let { File(it, "std") }?.takeIf { it.isDirectory }?.let(::StdApi)
+    }
+
+    /** [code] as `zig fmt` lays it out, or null if it doesn't parse. */
+    fun format(code: String): String? = run(code, "fmt", "--stdin", capture = ProcessBuilder::redirectOutput).ifBlank { null }
+
     fun check(source: String): CheckResult {
         errors(run(source, "fmt", "--stdin")).ifNotEmpty { return CheckResult(Stage.PARSE, it) }
         errors(run(source, "ast-check")).ifNotEmpty { return CheckResult(Stage.AST, it) }
@@ -56,6 +68,19 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
             val wasHidden = after.stage > before.stage || (after.stage == Stage.PARSE && error.line > line)
             wasHidden && (names.none { it in error.message } || !CAUSED_BY_FIX.containsMatchIn(error.message))
         }
+    }
+
+    /**
+     * True if rewriting the function on lines [start]..[oldEnd] (now [start]..[newEnd]) fixed [before]:
+     * no error is left in it, and no error appears elsewhere that wasn't there before, unless it was
+     * hidden by a stage that now passes.
+     */
+    fun isFunctionFixed(before: CheckResult, after: CheckResult, start: Int, oldEnd: Int, newEnd: Int): Boolean {
+        if (after.stage < before.stage || after.errors.any { it.line in start..newEnd }) return false
+        if (after.stage > before.stage) return true
+        val shift = newEnd - oldEnd
+        val old = before.errors.filter { it.line !in start..oldEnd }.map { if (it.line > oldEnd) it.copy(line = it.line + shift) else it }
+        return after.errors.all { it in old }
     }
 
     /**

@@ -38,18 +38,31 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             val s = f.suggestion
             // Code that works but isn't the current way gets a gentler mark than code that doesn't compile.
             val severity = if (f.weak) HighlightSeverity.WEAK_WARNING else HighlightSeverity.WARNING
-            val message = listOfNotNull(s?.let { "Did you mean: ${it.replacement.trim()}" }, f.note, s?.reason?.ifBlank { null })
+            val message = listOfNotNull(s?.let(::title), f.note, s?.reason?.ifBlank { null })
                 .joinToString("\n")
             val annotation = holder.newAnnotation(severity, message).range(TextRange(range.startOffset + indent, range.endOffset))
-            if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement)).withFix(RejectSuggestion(s))
+            if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement, title(s))).withFix(RejectSuggestion(s))
             annotation.create()
         }
     }
 }
 
+/** A one-line fix shows the new line; a function fix, how much of it changes (the preview shows the diff). */
+private fun title(s: Suggestion): String {
+    if (!s.isFunction) return "Did you mean: ${s.replacement.trim()}"
+    val name = Regex("""\bfn\s+(\w+)""").find(s.original)?.groupValues?.get(1) ?: "the function"
+    val changed = s.changedLines.let { if (it == 1) "1 line changes" else "$it lines change" }
+    return "Did you mean: rewrite $name the current way ($changed)"
+}
+
 /** Fields are plain values so the IDE can show its standard diff preview. */
-class ApplySuggestion(private val line: Int, private val original: String, private val replacement: String) : IntentionAction {
-    override fun getText() = "Did you mean: ${replacement.trim()}"
+class ApplySuggestion(
+    private val line: Int,
+    private val original: String,
+    private val replacement: String,
+    private val title: String,
+) : IntentionAction {
+    override fun getText() = title
     override fun getFamilyName() = "Zig: did you mean"
     override fun startInWriteAction() = true
 
@@ -76,9 +89,10 @@ class RejectSuggestion(private val suggestion: Suggestion) : IntentionAction {
     }
 }
 
-/** The range of 1-based [line], or null if it no longer contains [expected]. */
+/** The range of the lines from 1-based [line] holding [expected] (one or more lines), or null if they no longer do. */
 private fun Document.lineRange(line: Int, expected: String): TextRange? {
-    if (line > lineCount) return null
-    val range = TextRange(getLineStartOffset(line - 1), getLineEndOffset(line - 1))
+    val last = line - 1 + expected.count { it == '\n' }
+    if (line < 1 || last >= lineCount) return null
+    val range = TextRange(getLineStartOffset(line - 1), getLineEndOffset(last))
     return range.takeIf { getText(it) == expected }
 }
