@@ -8,6 +8,7 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.EnvironmentUtil
@@ -20,7 +21,11 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var ollamaUrl = "http://localhost:11434"
         var model = "qwen3:14b"
         var zigPath = ""
+        /** After the last Zig edit; -1 keeps it until the IDE closes. */
+        var keepLoadedMinutes = 30
     }
+
+    fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
 
     private var values = Values()
     override fun getState() = values
@@ -39,6 +44,12 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
 }
 
 class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
+    private val KEEP_LOADED = linkedMapOf(
+        "10 minutes" to 10, "30 minutes" to 30, "1 hour" to 60, "4 hours" to 240, "Until the IDE closes" to -1,
+    )
+
+    private fun savedFixes() = DidYouMeanService.store.size.let { if (it == 1) "1 fix" else "$it fixes" }
+
     override fun createPanel() = panel {
         val values = DidYouMeanSettings.get().state
         row("Ollama URL:") {
@@ -46,8 +57,23 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                 .comment("Code around the broken line is sent to this address.")
         }
         row("Model:") { textField().bindText(values::model).align(AlignX.FILL) }
+        row("Keep model loaded:") {
+            comboBox(KEEP_LOADED.keys.toList()).bindItem(
+                { KEEP_LOADED.entries.firstOrNull { it.value == values.keepLoadedMinutes }?.key ?: "30 minutes" },
+                { values.keepLoadedMinutes = KEEP_LOADED[it] ?: 30 },
+            ).comment("After you stop editing Zig. Longer means fewer waits for the model to load, " +
+                "but its graphics memory stays in use.")
+        }
         row("Zig executable:") {
             textField().bindText(values::zigPath).align(AlignX.FILL).comment("Leave empty to find it automatically.")
+        }
+        row("Saved fixes:") {
+            val count = label(savedFixes())
+            button("Clear") {
+                DidYouMeanService.store.clear()
+                count.component.text = savedFixes()
+            }.comment("Fixes the compiler accepted are reused for the same mistake without asking the model. " +
+                "Clearing also forgets the ones you chose not to see again.")
         }
     }
 }

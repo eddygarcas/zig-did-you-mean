@@ -1,6 +1,7 @@
 package zigdym
 
 import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.ExternalAnnotator
 import com.intellij.lang.annotation.HighlightSeverity
@@ -37,6 +38,7 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Su
             holder.newAnnotation(HighlightSeverity.WARNING, "Did you mean: ${s.replacement.trim()}\n${s.reason}")
                 .range(TextRange(range.startOffset + indent, range.endOffset))
                 .withFix(ApplySuggestion(s.line, s.original, s.replacement))
+                .withFix(RejectSuggestion(s))
                 .create()
         }
     }
@@ -55,6 +57,19 @@ class ApplySuggestion(private val line: Int, private val original: String, priva
         val document = file?.viewProvider?.document ?: return
         val range = document.lineRange(line, original) ?: return
         document.replaceString(range.startOffset, range.endOffset, replacement)
+    }
+}
+
+/** Forgets a suggestion that compiles but isn't what was meant, so neither the saved fixes nor the model repeat it. */
+class RejectSuggestion(private val suggestion: Suggestion) : IntentionAction {
+    override fun getText() = "Don't suggest this again"
+    override fun getFamilyName() = "Zig: don't suggest this again"
+    override fun startInWriteAction() = false
+    override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?) = file?.virtualFile != null
+    override fun generatePreview(project: Project, editor: Editor, file: PsiFile) = IntentionPreviewInfo.EMPTY
+
+    override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
+        project.service<DidYouMeanService>().reject(file?.virtualFile ?: return, suggestion)
     }
 }
 

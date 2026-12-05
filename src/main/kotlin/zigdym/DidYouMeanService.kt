@@ -5,6 +5,7 @@ import com.intellij.notification.Notification
 import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.EDT
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.options.ShowSettingsUtil
@@ -40,6 +41,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
 
     /** Returns the suggestions known now; missing ones are computed and the file is then re-highlighted. */
     fun suggestions(file: VirtualFile, source: String, zig: ZigCompiler): List<Suggestion> {
+        loadModel()
         val check = try {
             zig.check(source)
         } catch (e: IOException) {
@@ -64,8 +66,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     private fun request(file: VirtualFile, source: String, zig: ZigCompiler, check: CheckResult, errors: List<ZigError>) =
         scope.launch(Dispatchers.IO) {
             delay(TYPING_PAUSE_MS)
-            val settings = DidYouMeanSettings.get().state
-            val suggester = Suggester(zig, settings.ollamaUrl, settings.model)
+            val suggester = Suggester(zig, DidYouMeanSettings.get().ollama(), store)
             val lines = source.split("\n")
             for (error in errors) {
                 val result = try {
@@ -82,6 +83,33 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             }
         }
 
+    /**
+     * Loads the model while the user edits Zig, so it is usually ready by their first mistake.
+     * Repeating this keeps it loaded for the chosen time after the last edit.
+     */
+    private fun loadModel() {
+        val now = System.currentTimeMillis()
+        if (now - lastLoad < LOAD_EVERY_MS) return
+        lastLoad = now
+        scope.launch(Dispatchers.IO) {
+            val ollama = DidYouMeanSettings.get().ollama()
+            // Problems are reported by the first real request, where the user sees why.
+            if (runCatching { ollama.load() }.isSuccess) loaded = ollama
+        }
+    }
+
+    /** "Don't suggest this again": forget [suggestion] here and in the saved fixes. */
+    fun reject(file: VirtualFile, suggestion: Suggestion) {
+        val pattern = Pattern.of(suggestion.error, suggestion.original)
+        store.reject(pattern.key, pattern.template(suggestion.replacement))
+        synchronized(answers) {
+            answers.replaceAll { _, answer ->
+                if (answer.orElse(null)?.copy(line = suggestion.line) == suggestion) Optional.empty() else answer
+            }
+        }
+        scope.launch { rehighlight(file) }
+    }
+
     private suspend fun rehighlight(file: VirtualFile) {
         val psi = readAction { if (file.isValid) PsiManager.getInstance(project).findFile(file) else null } ?: return
         withContext(Dispatchers.EDT) { DaemonCodeAnalyzer.getInstance(project).restart(psi, "Zig suggestion ready") }
@@ -89,6 +117,12 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
 
     @TestOnly
     fun isBusy(file: VirtualFile) = jobs[file]?.job?.isActive == true
+
+    @TestOnly
+    fun forgetAnswers() {
+        answers.clear()
+        lastLoad = 0
+    }
 
     private fun warnOnce(text: String) {
         if (warned) return
@@ -102,8 +136,17 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
 
     private fun key(lines: List<String>, error: ZigError) = error.message + "\n" + Suggester.excerpt(lines, error.line)
 
-    private companion object {
-        const val MAX_ERRORS = 3
-        const val TYPING_PAUSE_MS = 600L
+    companion object {
+        @Volatile private var lastLoad = 0L
+        private const val LOAD_EVERY_MS = 60_000L
+
+        /** The model this plugin loaded, if any: only that one is unloaded when the IDE closes. */
+        @Volatile var loaded: Ollama? = null
+            private set
+
+        /** Shared by all projects: a mistake learned in one is fixed the same way in the others. */
+        val store by lazy { FixStore(PathManager.getConfigDir().resolve("zig-did-you-mean/saved-fixes.json").toFile()) }
+        private const val MAX_ERRORS = 3
+        private const val TYPING_PAUSE_MS = 600L
     }
 }

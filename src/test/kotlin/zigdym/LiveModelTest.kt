@@ -18,7 +18,7 @@ class LiveModelTest {
         val report = File("build/live-models.txt").apply { writeText("") }
         val zig = ZigCompiler("zig")
         for (model in models) {
-            val suggester = Suggester(zig, "http://localhost:11434", model)
+            val suggester = Suggester(zig, Ollama("http://localhost:11434", model, "10m"))
             val results = File("src/test/testData/mistakes").listFiles()!!.sorted().map { file ->
                 val (source, hidden) = file.readText().split("// ---- hidden from the model\n")
                 val check = zig.check(source)

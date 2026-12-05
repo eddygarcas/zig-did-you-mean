@@ -5,6 +5,10 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
+4. Accepted fixes are saved with the line's names as blanks, so the same mistake is fixed again
+   at once, without the model, even with other names. Values like `"0"` or `5` must match exactly.
+   They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
+   "Don't suggest this again" forgets one, and Settings has a button to clear them all.
 
 To teach it something new, add a line to `zig-rules.md` and an example to `src/test/testData/mistakes`.
 
@@ -16,7 +20,9 @@ To teach it something new, add a line to `zig-rules.md` and an example to `src/t
     # score Ollama models on the example mistakes; report in build/live-models.txt
     ZIGDYM_MODELS=qwen3:14b mise exec -- ./gradlew test --tests '*LiveModelTest' --rerun
 
-Settings (Ollama URL, model, zig path): Settings | Tools | Zig Did You Mean.
+Settings (Ollama URL, model, zig path, how long to keep the model loaded): Settings | Tools | Zig Did You Mean.
+The model is loaded in the background while you edit Zig files, and stays loaded for the chosen time
+after the last edit (30 minutes by default). It uses the graphics memory the whole time.
 
 ## Limits
 

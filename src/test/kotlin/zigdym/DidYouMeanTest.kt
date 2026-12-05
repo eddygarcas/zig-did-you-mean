@@ -21,11 +21,18 @@ class DidYouMeanTest : BasePlatformTestCase() {
     private lateinit var ollama: HttpServer
     private val requests = AtomicInteger()
     private var replies = listOf<String>()
+    private val bodies = java.util.Collections.synchronizedList(mutableListOf<Pair<String, Map<*, *>>>())
 
     override fun setUp() {
         super.setUp()
         ollama = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        ollama.createContext("/api/generate") { exchange ->
+            bodies += "generate" to Gson().fromJson(exchange.requestBody.reader().readText(), Map::class.java)
+            exchange.sendResponseHeaders(200, 2)
+            exchange.responseBody.use { it.write("{}".toByteArray()) }
+        }
         ollama.createContext("/api/chat") { exchange ->
+            bodies += "chat" to Gson().fromJson(exchange.requestBody.reader().readText(), Map::class.java)
             val reply = replies[minOf(requests.getAndIncrement(), replies.lastIndex)]
             val content = Gson().toJson(mapOf("replacement" to reply, "reason" to "because"))
             val body = Gson().toJson(mapOf("message" to mapOf("content" to content))).toByteArray()
@@ -40,12 +47,15 @@ class DidYouMeanTest : BasePlatformTestCase() {
         DidYouMeanSettings.get().loadState(DidYouMeanSettings.Values().apply {
             ollamaUrl = "http://127.0.0.1:${ollama.address.port}"
         })
+        DidYouMeanService.store.clear()
+        project.service<DidYouMeanService>().forgetAnswers() // the light test project is shared between tests
     }
 
     override fun tearDown() {
         try {
             ollama.stop(0)
             DidYouMeanSettings.get().loadState(DidYouMeanSettings.Values())
+            DidYouMeanService.store.clear()
         } finally {
             super.tearDown()
         }
@@ -88,19 +98,72 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertSuggested(source, "let", "const x: u32 = 5;", source.replace("let", "const"))
     }
 
-    private fun assertSuggested(source: String, caretAt: String, line: String, expected: String) {
-        myFixture.configureByText("main.zig", source)
-        val title = "Did you mean: $line"
+    fun testSavedFixIsReusedForOtherNamesWithoutTheModel() {
+        replies = listOf("var intro: [100]u8 = @splat('0');")
+        assertSuggested(broken, "intro.len", "var intro: [100]u8 = @splat('0');", fixed)
+        assertEquals(1, requests.get())
+
+        val renamed = broken.replace("intro", "init")
+        assertSuggested(renamed, "init.len", "var init: [100]u8 = @splat('0');", fixed.replace("intro", "init"), "other.zig")
+        assertEquals("the saved fix was used", 1, requests.get())
+    }
+
+    fun testRejectedFixIsNotSuggestedAgain() {
+        val source = "pub fn f() u32 {\n    let x: u32 = 5;\n    return x;\n}\n"
+        replies = listOf("const x: u32 = 5;")
+        highlightAndWait(source)
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("let"))
+        myFixture.launchAction(myFixture.findSingleIntention("Don't suggest this again"))
+        PlatformTestUtil.dispatchAllEventsInIdeEventQueue()
+        assertFalse(suggested("Did you mean: const x"))
+
+        // The model keeps proposing it for the same mistake elsewhere, but it stays hidden.
+        highlightAndWait(source.replace("x", "y"), "other.zig")
+        assertFalse(suggested("Did you mean: const y"))
+        assertTrue("the model was asked again", requests.get() > 1)
+    }
+
+    private fun highlightAndWait(source: String, name: String = "main.zig") {
+        myFixture.configureByText(name, source)
         myFixture.doHighlighting()
         val service = project.service<DidYouMeanService>()
         PlatformTestUtil.waitWithEventsDispatching("model request never finished", {
             !service.isBusy(myFixture.file.virtualFile)
         }, 20)
-        assertTrue(myFixture.doHighlighting().any { it.description?.startsWith(title) == true })
+    }
+
+    private fun suggested(title: String) = myFixture.doHighlighting().any { it.description?.startsWith(title) == true }
+
+    private fun assertSuggested(source: String, caretAt: String, line: String, expected: String, name: String = "main.zig") {
+        val title = "Did you mean: $line"
+        highlightAndWait(source, name)
+        assertTrue(suggested(title))
 
         myFixture.editor.caretModel.moveToOffset(source.indexOf(caretAt))
         myFixture.checkPreviewAndLaunchAction(myFixture.findSingleIntention(title))
         myFixture.checkResult(expected)
+    }
+
+    fun testModelIsLoadedWhenEditingZigWithTheSameOptions() {
+        replies = listOf("var intro: [100]u8 = @splat('0');")
+        highlightAndWait(broken)
+        val load = bodies.first { it.first == "generate" }.second
+        val chat = bodies.first { it.first == "chat" }.second
+        assertEquals("30m", load["keep_alive"])
+        assertEquals(load["keep_alive"], chat["keep_alive"])
+        // A different context size would make Ollama load the model a second time.
+        assertEquals((load["options"] as Map<*, *>)["num_ctx"], (chat["options"] as Map<*, *>)["num_ctx"])
+    }
+
+    fun testModelIsUnloadedOnExitOnlyWhenKeptUntilThen() {
+        highlightAndWait("pub fn f() void {}\n")
+        PlatformTestUtil.waitWithEventsDispatching("model never loaded", { DidYouMeanService.loaded != null }, 10)
+        UnloadModel().appWillBeClosed(false)
+        assertTrue(bodies.none { it.second["keep_alive"] == 0.0 })
+
+        DidYouMeanSettings.get().state.keepLoadedMinutes = -1
+        UnloadModel().appWillBeClosed(false)
+        assertEquals(0.0, bodies.last().second["keep_alive"])
     }
 
     fun testOtherFilesAreIgnored() {
@@ -109,5 +172,6 @@ class DidYouMeanTest : BasePlatformTestCase() {
         myFixture.doHighlighting()
         Thread.sleep(1000)
         assertEquals(0, requests.get())
+        assertTrue("the model isn't loaded for other files", bodies.isEmpty())
     }
 }

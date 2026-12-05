@@ -9,12 +9,24 @@
         <ul>
             <li>Suggestions come from an AI model running on your own computer through <a href="https://ollama.com">Ollama</a>.</li>
             <li>The Zig compiler checks every suggestion before you see it.</li>
+            <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
         <p>Requires Zig 0.14 or newer, and Ollama with a model such as <code>qwen3:14b</code>
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
-    <change-notes><![CDATA[<p>First version.</p>]]></change-notes>
+    <change-notes><![CDATA[
+        <p>0.2.0</p>
+        <ul>
+            <li>Saves accepted fixes and reuses them for the same mistake, without waiting for the model.</li>
+            <li>New "Don't suggest this again" action, and a button to clear saved fixes in the settings.</li>
+            <li>Loads the model while you edit Zig, so suggestions don't wait for it, and keeps it loaded
+                for a time you choose in the settings (30 minutes by default).</li>
+            <li>Waits longer for slow model loads instead of failing.</li>
+            <li>Fixes the model gets right but without the final semicolon are no longer lost.</li>
+        </ul>
+        <p>0.1.0: first version.</p>
+    ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>
 
@@ -25,4 +37,8 @@
                                  instance="zigdym.DidYouMeanConfigurable"/>
         <notificationGroup id="Zig Did You Mean" displayType="BALLOON"/>
     </extensions>
+
+    <applicationListeners>
+        <listener class="zigdym.UnloadModel" topic="com.intellij.ide.AppLifecycleListener"/>
+    </applicationListeners>
 </idea-plugin>
