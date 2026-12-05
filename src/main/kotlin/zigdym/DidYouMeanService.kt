@@ -8,6 +8,7 @@ import com.intellij.openapi.application.EDT
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
@@ -46,7 +47,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
      */
     fun findings(file: VirtualFile, source: String, zigPath: String, onDisk: File?): List<Finding> {
         loadModel()
-        val zig = ZigCompiler(zigPath, onDisk, outdatedStd(zigPath))
+        val zig = ZigCompiler(zigPath, onDisk, outdatedStd(zigPath, onDisk?.parentFile))
         val check = try {
             zig.check(source)
         } catch (e: IOException) {
@@ -75,17 +76,20 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     }
 
     /** The std copy that shows outdated code, once built; it is built in the background on first use. */
-    private fun outdatedStd(zig: String): OutdatedStd? {
+    private fun outdatedStd(zig: String, dir: File?): OutdatedStd? {
         if (!DidYouMeanSettings.get().state.checkOutdated) return null
         val std = OUTDATED_STD.computeIfAbsent(zig) {
-            OutdatedStd(it, PathManager.getSystemDir().resolve("zig-did-you-mean/outdated-std").toFile())
+            OutdatedStd(it, PathManager.getSystemDir().resolve("zig-did-you-mean/outdated-std").toFile()) { problem ->
+                thisLogger().warn(problem)
+            }
         }
-        if (std.isReady()) return std
-        if (BUILDING.add(zig)) scope.launch(Dispatchers.IO) {
+        if (std.ready(dir) != null) return std
+        val key = zig + "\n" + dir?.path
+        if (BUILDING.add(key)) scope.launch(Dispatchers.IO) {
             try {
-                std.lib()
+                std.lib(dir)
             } finally {
-                BUILDING.remove(zig)
+                BUILDING.remove(key)
             }
             withContext(Dispatchers.EDT) { if (!project.isDisposed) DaemonCodeAnalyzer.getInstance(project).restart("Outdated-code check ready") }
         }

@@ -20,7 +20,7 @@ class Suggester(private val zig: ZigCompiler, private val ollama: Ollama, privat
         val original = lines.getOrNull(error.line - 1)?.takeIf { it.isNotBlank() } ?: return null
         val pattern = Pattern.of(error.message, original)
         fun attempt(code: String): Pair<String?, String?> { // replacement, or why it failed
-            val replacement = original.takeWhile { it.isWhitespace() } + restoreSemicolon(code, original)
+            val replacement = original.takeWhile { it.isWhitespace() } + restoreEnding(code, original)
             if (code.isEmpty() || replacement.trim() == original.trim()) return null to "That does not change the line."
             val fixed = lines.toMutableList().also { it[error.line - 1] = replacement }.joinToString("\n")
             val after = zig.check(fixed)
@@ -91,9 +91,39 @@ class Suggester(private val zig: ZigCompiler, private val ollama: Ollama, privat
             }
 
         /** Models often drop the final ';' of a statement, which would make a good fix fail to compile. */
-        fun restoreSemicolon(code: String, original: String): String {
-            val ends = original.substringBefore("//").trimEnd().endsWith(";")
-            return if (ends && code.isNotEmpty() && !code.substringBefore("//").trimEnd().endsWith(";")) "$code;" else code
+        /**
+         * Models often drop a line's final ';' or ',' (a struct field, an argument) and its comment,
+         * which makes a good fix fail to compile or lose the programmer's note.
+         */
+        fun restoreEnding(code: String, original: String): String {
+            if (code.isEmpty()) return code
+            val (oldCode, oldComment) = splitComment(original)
+            val (newCode, newComment) = splitComment(code)
+            var result = newCode.trimEnd()
+            val end = oldCode.trimEnd().lastOrNull()
+            if ((end == ';' || end == ',') && result.isNotEmpty() && result.last() !in ";,{([") result += end
+            return when {
+                newComment != null -> result + newCode.substring(newCode.trimEnd().length) + newComment
+                oldComment != null -> result + oldCode.substring(oldCode.trimEnd().length) + oldComment
+                else -> result
+            }
+        }
+
+        /** Splits off a trailing `//` comment that isn't inside a string or character literal. */
+        private fun splitComment(line: String): Pair<String, String?> {
+            var quote: Char? = null
+            var i = 0
+            while (i < line.length) {
+                val c = line[i]
+                when {
+                    quote != null && c == '\\' -> i++
+                    quote != null && c == quote -> quote = null
+                    quote == null && (c == '"' || c == '\'') -> quote = c
+                    quote == null && line.startsWith("//", i) -> return line.substring(0, i) to line.substring(i)
+                }
+                i++
+            }
+            return line to null
         }
 
         /** Also the cache key: a suggestion stays valid while the code around it is unchanged. */

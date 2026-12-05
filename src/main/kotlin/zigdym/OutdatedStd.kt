@@ -17,31 +17,38 @@ import java.util.concurrent.TimeUnit
  * std still uses some deprecated declarations itself. When such a use lies on the path from the
  * user's code, [restore] puts the original line back, so the copy improves with each project it sees.
  */
-class OutdatedStd(private val zig: String, private val home: File) {
+class OutdatedStd(private val zig: String, private val home: File, private val onFailure: (String) -> Unit = {}) {
 
-    /** The patched lib folder, built on first use; null if this zig's lib can't be found or copied. */
-    @Synchronized fun lib(): File? {
-        val original = libDir() ?: return null
-        val target = File(home, digest(zig + "\n" + original.path)).resolve("lib")
-        if (File(target.parentFile, "ready").isFile) return target
+    /**
+     * The patched lib folder for the zig that runs in [workDir] (version managers pick it per project),
+     * built on first use; null if its lib can't be found or copied.
+     */
+    @Synchronized fun lib(workDir: File? = null): File? {
+        ready(workDir)?.let { return it }
+        val env = env(workDir) ?: return null
+        val target = target(env)
+        if (target.path in failed) return null
         return try {
-            build(original, target)
-            File(target.parentFile, "ready").writeText(original.path)
+            build(env, target)
+            File(target.parentFile, "ready").writeText(env.lib.path)
             target
-        } catch (_: IOException) {
-            null // e.g. no permission to create links: everything else still works
+        } catch (e: Exception) {
+            // Don't try again in this session; everything else still works without it.
+            failed += target.path
+            onFailure("Couldn't prepare the outdated-code check for ${env.lib}: $e")
+            null
         }
     }
 
-    /** True once [lib] can return without building. */
-    fun isReady(): Boolean {
-        val original = libDir() ?: return false
-        return File(File(home, digest(zig + "\n" + original.path)), "ready").isFile
+    /** The patched lib folder if it is already built. */
+    fun ready(workDir: File? = null): File? {
+        val target = target(env(workDir) ?: return null)
+        return target.takeIf { File(it.parentFile, "ready").isFile }
     }
 
     /** Puts back the original text of [line] (1-based) in [file], a file inside [lib]. */
     @Synchronized fun restore(lib: File, file: File, line: Int) {
-        val original = libDir() ?: return
+        val original = File(lib.parentFile, "ready").takeIf { it.isFile }?.readText()?.let(::File) ?: return
         val relative = file.absoluteFile.relativeTo(lib.absoluteFile)
         val source = File(original, relative.path).takeIf { it.isFile } ?: return
         val lines = file.readText().split("\n").toMutableList()
@@ -51,16 +58,30 @@ class OutdatedStd(private val zig: String, private val home: File) {
         file.writeText(lines.joinToString("\n"))
     }
 
-    @Volatile private var cachedLibDir: File? = null
+    /** The zig binary and lib folder used in a directory, as `zig env` reports them there. */
+    private class Env(val exe: String, val lib: File)
 
-    private fun libDir(): File? {
-        cachedLibDir?.let { return it }
-        val env = run("", "env") ?: return null
-        val path = LIB_DIR.find(env)?.groupValues?.get(1)?.replace("\\\\", "\\") ?: return null
-        return File(path).takeIf { File(it, "std/std.zig").isFile }?.also { cachedLibDir = it }
+    private val envs = java.util.concurrent.ConcurrentHashMap<String, Env>()
+    private val failed: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private fun env(workDir: File?): Env? {
+        val dir = (workDir ?: File("")).absoluteFile
+        envs[dir.path]?.let { return it }
+        val output = run(dir, zig, "", "env") ?: return null
+        // zig prints paths below its working directory as relative paths.
+        fun absolute(path: String) = File(path.replace("\\\\", "\\")).let { if (it.isAbsolute) it else File(dir, it.path) }
+            .toPath().normalize().toFile()
+        val lib = LIB_DIR.find(output)?.groupValues?.get(1)?.let(::absolute) ?: return null
+        if (!File(lib, "std/std.zig").isFile) return null
+        // The real binary, not a version manager's shim: much faster for the many checks while building.
+        val exe = ZIG_EXE.find(output)?.groupValues?.get(1)?.let(::absolute)?.takeIf { it.canExecute() }?.path ?: zig
+        return Env(exe, lib).also { envs[dir.path] = it }
     }
 
-    private fun build(original: File, target: File) {
+    private fun target(env: Env) = File(home, digest(env.lib.path)).resolve("lib")
+
+    private fun build(env: Env, target: File) {
+        val original = env.lib
         val temp = Files.createTempDirectory(home.apply { mkdirs() }.toPath(), "building")
         try {
             val lib = temp.resolve("lib")
@@ -70,7 +91,7 @@ class OutdatedStd(private val zig: String, private val home: File) {
             }
             copy(original.toPath().resolve("std"), lib.resolve("std"))
             Files.walk(lib.resolve("std")).use { paths ->
-                paths.filter { it.toString().endsWith(".zig") }.forEach(::patch)
+                paths.filter { it.toString().endsWith(".zig") }.forEach { patch(it, env.exe) }
             }
             target.parentFile.mkdirs()
             Files.move(lib, target.toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -86,7 +107,7 @@ class OutdatedStd(private val zig: String, private val home: File) {
     }
 
     /** Makes each deprecated `pub const` or `pub fn` in [path] fail when used, unless that would break the file. */
-    private fun patch(path: Path) {
+    private fun patch(path: Path, exe: String) {
         var lines = Files.readAllLines(path)
         var changed = false
         var i = 0
@@ -111,7 +132,7 @@ class OutdatedStd(private val zig: String, private val home: File) {
                         ok = true
                     }
                 }
-                if (ok && run(trial.joinToString("\n"), "ast-check") == "") {
+                if (ok && run(null, exe, trial.joinToString("\n"), "ast-check") == "") {
                     lines = trial
                     changed = true
                 }
@@ -122,8 +143,8 @@ class OutdatedStd(private val zig: String, private val home: File) {
     }
 
     /** Output on stderr, "" if the command succeeded, null if it couldn't run. */
-    private fun run(stdin: String, vararg args: String): String? = try {
-        val process = ProcessBuilder(zig, *args).redirectErrorStream(true).start()
+    private fun run(dir: File?, exe: String, stdin: String, vararg args: String): String? = try {
+        val process = ProcessBuilder(exe, *args).directory(dir).redirectErrorStream(true).start()
         runCatching { process.outputStream.use { it.write(stdin.toByteArray()) } }
         val output = process.inputStream.bufferedReader().readText()
         if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly()
@@ -139,6 +160,7 @@ class OutdatedStd(private val zig: String, private val home: File) {
         private val CONST = Regex("""^(\s*pub const \w+(?:\s*:[^=]+)?\s*=\s*).*;\s*$""")
         private val FN = Regex("""^\s*pub (?:inline )?fn \w+\(""")
         private val LIB_DIR = Regex("""\.lib_dir = "((?:\\.|[^"\\])*)"""")
+        private val ZIG_EXE = Regex("""\.zig_exe = "((?:\\.|[^"\\])*)"""")
 
         private fun digest(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
             .take(8).joinToString("") { "%02x".format(it) }

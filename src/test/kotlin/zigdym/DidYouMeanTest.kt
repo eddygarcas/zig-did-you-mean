@@ -185,6 +185,13 @@ class DidYouMeanTest : BasePlatformTestCase() {
         myFixture.checkResult(source.replace("std.fmt.bufPrint(", "std.mem.print("))
     }
 
+    /** As written in a real project: the model drops the field's ',' and comment. */
+    fun testStructFieldFixKeepsItsCommaAndComment() {
+        val source = "const S = struct {\n    _pad: [3]u8 = [_]u8{0} ** 3, // zero padding\n};\npub fn f() S {\n    return .{};\n}\n"
+        replies = listOf("_pad: [3]u8 = @splat(0)")
+        assertSuggested(source, "_pad", "_pad: [3]u8 = @splat(0), // zero padding", source.replace("[_]u8{0} ** 3", "@splat(0)"))
+    }
+
     fun testOtherFilesAreIgnored() {
         replies = listOf("x")
         myFixture.configureByText("notes.txt", broken)

@@ -28,7 +28,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     fun check(source: String): CheckResult {
         errors(run(source, "fmt", "--stdin")).ifNotEmpty { return CheckResult(Stage.PARSE, it) }
         errors(run(source, "ast-check")).ifNotEmpty { return CheckResult(Stage.AST, it) }
-        val lib = outdated?.lib()
+        val lib = outdated?.lib(file?.parentFile)
         if (lib != null) {
             val (old, types) = errors(typeCheck(source, lib)).partition { it.message.startsWith(OutdatedStd.MARK) }
             // Type errors are confirmed with the real std, in case the copy caused them.
@@ -43,14 +43,18 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
 
     /**
      * True if replacing [line] (which read [original]) turned [before] into [after] without breaking anything.
-     * Errors elsewhere are fine if they were already there, or were hidden by the old error and
-     * don't mention a name from the replaced line (that would mean the fix renamed or dropped it).
+     * Errors elsewhere are fine if they were already there, or were hidden by the old error, unless they
+     * are the kind a fix causes by renaming or dropping a name from the replaced line, such as
+     * "use of undeclared identifier 'x'". A hidden mistake that merely mentions the name, like a
+     * variable shadowing a parameter of the same name, doesn't count against the fix.
      */
     fun isFixed(before: CheckResult, after: CheckResult, line: Int, original: String): Boolean {
         if (after.stage < before.stage || after.errors.any { it.line == line }) return false
         val names = Regex("""[A-Za-z_]\w*""").findAll(original).map { "'${it.value}'" }.toSet()
         return (after.errors - before.errors.toSet()).all { error ->
-            after.stage > before.stage && names.none { it in error.message }
+            // zig fmt reports only the first syntax error, so syntax errors further down were hidden too.
+            val wasHidden = after.stage > before.stage || (after.stage == Stage.PARSE && error.line > line)
+            wasHidden && (names.none { it in error.message } || !CAUSED_BY_FIX.containsMatchIn(error.message))
         }
     }
 
@@ -199,6 +203,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         val OWN_LINE = Regex("""<stdin>:(\d+):\d+""")
         val UNRESOLVED = Regex("no module named|unable to load|outside module path")
         const val RESTORE_ROUNDS = 40
+        val CAUSED_BY_FIX = Regex("undeclared identifier|unused|never mutated")
         const val FUNCTION_MARK = "if (true) @compileError(\"${OutdatedStd.MARK}"
         val ERROR_LINE = Regex("""^\S.*:\d+:\d+: error: """)
         val DEPRECATION = Regex("""^(.*):(\d+):\d+: error: ${OutdatedStd.MARK}""")

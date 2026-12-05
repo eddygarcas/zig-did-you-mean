@@ -18,6 +18,14 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.3.1</p>
+        <ul>
+            <li>Fixes are no longer thrown away when the model drops a line's final comma or comment,
+                when the next syntax error further down appears, or when fixing reveals another mistake
+                that mentions the same name.</li>
+            <li>The outdated-code check now works when the IDE runs zig through a version manager such as mise,
+                and uses the Zig version of each project. If it can't be prepared, the reason is in the IDE log.</li>
+        </ul>
         <p>0.3.0</p>
         <ul>
             <li>Points out outdated code: code that compiles but uses what your Zig's standard library marks as
