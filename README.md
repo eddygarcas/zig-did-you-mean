@@ -40,6 +40,15 @@ Video (26 s): https://youtu.be/VzoCl-B6gjs
    at once, without the model, even with other names. Values like `"0"` or `5` must match exactly.
    They are saved in the IDE's config folder (`zig-did-you-mean/saved-fixes.json`); Alt+Enter >
    "Don't suggest this again" forgets one, and Settings has a button to clear them all.
+8. While you type (`TypingHints.kt`): when typing stops for a moment (1 s, set in Settings) on an old
+   name such as `std.mem.trimLeft(`, `@enumToInt(` or `std.rand.`, a hint offers the current one;
+   Alt+Enter applies it, typing on hides it. Names come from the rules in `Migrations.kt` and from
+   your std's own "Deprecated in favor of `x`" notes, and are offered only if your std has the new
+   name and no longer has the old one, or deprecates it.
+   Optionally (off by default, `MemberHints.kt`), after `std.mem.` and the like a small
+   fill-in-the-middle model (`qwen2.5-coder:1.5b`, about 50 ms a guess) guesses what comes next, and
+   each guess only points at a real, current member of that std type; nothing it invents is shown.
+   On the `std.X.` spots of the test code, the right member is among the options about half the time.
 
 ## Skills: teaching the model your own fixes
 
@@ -104,6 +113,7 @@ Code that still compiles but uses something std has deprecated:
   twin (the name isn't on the line zig reports), that declaration is no longer marked.
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
+- Hints while typing appear for characters you type, not for text a completion inserts.
 
 ## License
 

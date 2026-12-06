@@ -17,6 +17,8 @@
                 <code>@splat</code> for an array of one value, or <code>.{ }</code> when the type is already known.</li>
             <li>When a function you edited compiles, the model looks it over for outdated code no rule catches, such as
                 <code>if (a > b) a else b</code> instead of <code>@max(a, b)</code>.</li>
+            <li>While you type, an old name such as <code>std.mem.trimLeft(</code> or <code>@enumToInt(</code> gets a hint
+                with the one your Zig has now. Nothing changes unless you press Alt+Enter.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
@@ -24,6 +26,16 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.11.0</p>
+        <ul>
+            <li>When typing stops on an old name, such as <code>std.mem.trimLeft(</code>, <code>@enumToInt(</code> or
+                <code>std.rand.</code>, a hint offers the current one; Alt+Enter applies it, typing on hides it.
+                Names come from the plugin's rules and from your Zig's own "Deprecated in favor of" notes, and only
+                names your Zig's standard library really has are offered. The pause can be set in Settings.</li>
+            <li>Optional (off by default): after <code>std.mem.</code> and the like, a small, fast model
+                (<code>qwen2.5-coder:1.5b</code>) guesses what comes next, and the hint lists the real, current
+                members its guesses point to. Nothing the model makes up is shown.</li>
+        </ul>
         <p>0.10.0</p>
         <ul>
             <li>Format methods written before Zig 0.15 (<code>format(self, comptime fmt, options, writer: anytype)</code>)
