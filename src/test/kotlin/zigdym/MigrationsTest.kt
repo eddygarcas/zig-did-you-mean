@@ -102,4 +102,33 @@ class MigrationsTest {
         assertTrue(Suggester.keepsText("printf(\"value %d\\n\", x);", "print(\"value {d}\\n\", .{x});"))
         assertTrue(!Suggester.keepsText("printf(\"value %d\\n\", x);", "print(\"val {d}\\n\", .{x});"))
     }
+
+    @Test
+    fun releaseNoteRenames() {
+        fun has(line: String, expected: String) = assertTrue("$line -> ${Migrations.line(line)}", expected in Migrations.line(line))
+        has("    return std.mem.print(buf, \"{}\", .{std.fmt.fmtIntSizeDec(n)});", "    return std.mem.print(buf, \"{B}\", .{n});")
+        has("    return std.mem.print(buf, \"\\\"{}\\\"\", .{std.zig.fmtEscapes(s)});", "    return std.mem.print(buf, \"\\\"{f}\\\"\", .{std.zig.fmtString(s)});")
+        has("    return @qualCast([]u8, s);", "    return @constCast(s);")
+        has("const keywords = std.ComptimeStringMap(u8, .{ .{ \"if\", 1 } });", "const keywords = std.StaticStringMap(u8).initComptime(.{ .{ \"if\", 1 } });")
+        has("    return @Type(.{ .int = .{ .signedness = .unsigned, .bits = 10 } });", "    return @Int(.unsigned, 10);")
+        has("    var set = std.bit_set.IntegerBitSet(8).initEmpty();", "    var set: std.bit_set.Integer(8) = .empty;")
+        has("    return @splat(4, @as(u8, 4));", "    return @splat(@as(u8, 4));")
+        has("    return std.fmt.bufPrintZ(buf, \"item{d}\", .{n});", "    return std.mem.printSentinel(buf, \"item{d}\", .{n}, 0);")
+    }
+
+    @Test
+    fun formatMethodLosesItsFormatStringAndOptions() {
+        val old = "    pub fn format(p: Point, comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {\n" +
+            "        _ = fmt;\n        _ = options;\n        try writer.print(\"({d})\", .{p.x});\n    }"
+        assertEquals(
+            "    pub fn format(p: Point, writer: *std.Io.Writer) std.Io.Writer.Error!void {\n        try writer.print(\"({d})\", .{p.x});\n    }",
+            Migrations.formatMethod(ZigFunction(1, 5, old)),
+        )
+    }
+
+    @Test
+    fun cCastNarrowsLikeC() {
+        val out = Migrations.line("    return (u8)x;")
+        assertTrue(out.toString(), out.indexOf("    return @truncate(x);") in 0 until out.indexOf("    return @intCast(x);"))
+    }
 }

@@ -24,6 +24,23 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.10.0</p>
+        <ul>
+            <li>Format methods written before Zig 0.15 (<code>format(self, comptime fmt, options, writer: anytype)</code>)
+                are updated to take a <code>*std.Io.Writer</code>, without the model.</li>
+            <li><code>std.AutoArrayHashMap</code> and <code>StringArrayHashMap</code> become the unmanaged
+                <code>std.array_hash_map</code> types, with the allocator passed to each call.</li>
+            <li>More changes from the 0.11 to 0.17 release notes are fixed without the model: <code>@fabs</code>,
+                <code>@ptrToInt</code>, <code>@qualCast</code>, <code>@Type</code> for integers, floats and enum literals,
+                <code>ComptimeStringMap</code>, <code>bufPrintZ</code>, <code>fmtIntSizeDec</code>,
+                <code>fmtEscapes</code>, <code>IntegerBitSet</code>, <code>Crc32WithPoly</code>, <code>iovec</code>
+                fields, <code>align</code> in packed unions, and others.</li>
+            <li>C casts, <code>(u8)x</code>, become <code>@truncate</code> or <code>@as</code>, keeping C's meaning.</li>
+            <li>When the model answers with an older form, such as <code>@intCast(u8, x)</code>, it is updated
+                before being checked.</li>
+            <li>Notes for the model on <code>usingnamespace</code>, overflow builtins, vector indexing,
+                <code>stackFallback</code>, array hash maps and priority queues.</li>
+        </ul>
         <p>0.9.0</p>
         <ul>
             <li>No fix is shown for code zig doesn't analyse (a generic function, or a method nothing calls),

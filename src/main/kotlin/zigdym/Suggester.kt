@@ -92,6 +92,7 @@ class Suggester(
             return Suggestion(error.line, original, replacement, MIGRATED, error.message)
         }
         unmanaged(lines, check, error)?.let { return it }
+        formatMethod(lines, check, error)?.let { return it }
 
         val messages = mutableListOf(
             message("system", "You fix mistakes in Zig ${zig.version()} code. $SYSTEM$RULES"),
@@ -103,8 +104,13 @@ class Suggester(
             // Retries get some randomness, or the model tends to repeat itself.
             val answer = ask(messages, temperature = round * 0.4) ?: return null
             val code = answer["replacement"]?.asString?.trim()?.lineSequence()?.first()?.trim().orEmpty()
-            val (replacement, problem) = attempt(code)
+            var (replacement, problem) = attempt(code)
             if (unchecked) return null
+            // The model often writes an older form (@intCast(u8, x)): the rules may update its answer.
+            if (replacement == null) for (updated in Migrations.line(code)) {
+                replacement = attempt(updated.trimStart()).first ?: continue
+                break
+            }
             if (replacement != null) {
                 val reason = answer["reason"]?.asString.orEmpty()
                 // Names in `code` within the reason are blanked too, so a saved reason fits the next line's names.
@@ -192,17 +198,41 @@ class Suggester(
      * `v` made `.empty` and the allocator passed to each call whose std signature takes one.
      */
     private fun unmanaged(lines: List<String>, check: CheckResult, error: ZigError): Suggestion? {
+        // std.AutoArrayHashMap is gone: under its new name the type is the unmanaged one, rewritten as below.
+        MANAGED_GONE.find(error.message)?.let { m ->
+            val renamed = lines.toMutableList()
+            renamed[error.line - 1] = renamed[error.line - 1].replace("std.${m.groupValues[1]}ArrayHashMap(", "std.array_hash_map.${m.groupValues[1]}(")
+            return unmanaged(renamed, check, error, "array_hash_map.Custom", original = lines) // Auto and String return a Custom
+        }
         if (!error.message.endsWith("has no member named 'init'")) return null
         val type = Regex("""'([\w.]+?)(?:\(.*?\))?'""").find(error.message)?.groupValues?.get(1) ?: return null
+        return unmanaged(lines, check, error, type, original = lines)
+    }
+
+    /** [lines] with [type]'s variable on [error]'s line made unmanaged; [original] is the text before any renaming. */
+    private fun unmanaged(lines: List<String>, check: CheckResult, error: ZigError, type: String, original: List<String>): Suggestion? {
         val members = runCatching { zig.stdApi?.members(type) }.getOrNull() ?: return null
         val function = Functions.find(lines).firstOrNull { error.line in it.start..it.end && it.start < error.line } ?: return null
         val replacement = Migrations.unmanaged(lines, function, error.line, members) ?: return null
         val newLines = replacement.split("\n")
         val fixed = (lines.subList(0, function.start - 1) + newLines + lines.subList(function.end, lines.size)).joinToString("\n")
         if (!zig.isFunctionFixed(check, zig.check(fixed), function.start, function.end, function.start + newLines.size - 1)) return null
+        val text = original.subList(function.start - 1, function.end).joinToString("\n")
+        val pattern = Pattern.of(error.message, text)
+        if (store?.isRejected(pattern.key, pattern.template(replacement)) == true) return null
+        return Suggestion(function.start, text, replacement, UNMANAGED, error.message, error.line - function.start)
+    }
+
+    /** A format method with the signature from before 0.15, which any error inside it may come from. */
+    private fun formatMethod(lines: List<String>, check: CheckResult, error: ZigError): Suggestion? {
+        val function = Functions.find(lines).firstOrNull { error.line in it.start..it.end } ?: return null
+        val replacement = Migrations.formatMethod(function) ?: return null
+        val newLines = replacement.split("\n")
+        val fixed = (lines.subList(0, function.start - 1) + newLines + lines.subList(function.end, lines.size)).joinToString("\n")
+        if (!zig.isFunctionFixed(check, zig.check(fixed), function.start, function.end, function.start + newLines.size - 1)) return null
         val pattern = Pattern.of(error.message, function.text)
         if (store?.isRejected(pattern.key, pattern.template(replacement)) == true) return null
-        return Suggestion(function.start, function.text, replacement, UNMANAGED, error.message, error.line - function.start)
+        return Suggestion(function.start, function.text, replacement, FORMAT_METHOD, error.message, error.line - function.start)
     }
 
     /**
@@ -250,6 +280,9 @@ class Suggester(
         private const val MIGRATED = "This was written for an older Zig; this is the current form."
         private const val UNMANAGED = "This type no longer keeps its allocator: it starts as .empty, and each call " +
             "that allocates takes the allocator."
+        private val MANAGED_GONE = Regex("""^root source file struct 'std' has no member named '(Auto|String)ArrayHashMap'$""")
+        private const val FORMAT_METHOD = "Since Zig 0.15 a format method takes only the value and a *std.Io.Writer; " +
+            "print it with {f}."
         private val PARAM_STD_TYPE = Regex(""":\s*(?:\*|\?|const\s+)*std\.([\w.]+)""")
         private val FN_HEADER = Regex("""^\s*(?:pub\s+)?(?:(?:export|extern|inline|noinline)\s+)*fn\s+\w+\s*\(""")
 

@@ -30,6 +30,16 @@ object Migrations {
         "std.builtin.Mode" to "std.builtin.OptimizeMode", "std.os.exit(" to "std.process.exit(",
         "std.math.fabs(" to "@abs(", "std.math.absCast(" to "@abs(", "@minimum(" to "@min(", "@maximum(" to "@max(",
         "@byteOffsetOf(" to "@offsetOf(", "std.atomic.Atomic(" to "std.atomic.Value(",
+        "@fabs(" to "@abs(", "std.math.ln(" to "@log(", "std.mem.alignForwardGeneric(" to "std.mem.alignForward(",
+        "std.meta.tagName(" to "@tagName(", "@ptrToInt(" to "@intFromPtr(", "@boolToInt(" to "@intFromBool(",
+        "std.testing.expectEqualBytes(" to "std.testing.expectEqualStrings(", "std.os.abort(" to "std.process.abort(",
+        "std.fs.MAX_PATH_BYTES" to "std.Io.Dir.max_path_bytes", "std.ascii.indexOfIgnoreCase(" to "std.ascii.findIgnoreCase(",
+        "std.fmt.FormatOptions" to "std.fmt.Options", "std.bit_set.IntegerBitSet(" to "std.bit_set.Integer(",
+        "std.bit_set.ArrayBitSet(" to "std.bit_set.Array(", "std.bit_set.StaticBitSet(" to "std.bit_set.Static(",
+        "std.zig.fmtEscapes(" to "std.zig.fmtString(", "@Type(.enum_literal)" to "@EnumLiteral()",
+        "std.hash.crc.Crc32WithPoly(.Castagnoli)" to "std.hash.crc.@\"CRC-32/ISCSI\"",
+        "std.hash.crc.Crc32WithPoly(.IEEE)" to "std.hash.Crc32", "std.hash.crc.Crc32WithPoly(.Koopman)" to "std.hash.crc.@\"CRC-32/KOOPMAN\"",
+        ".iov_base =" to ".base =", ".iov_len =" to ".len =",
     )
 
     /**
@@ -37,6 +47,7 @@ object Migrations {
      * renamed to lowercase (`.Little` is `.little`, `.Struct` is `.@"struct"` now).
      */
     fun forError(line: String, message: String): List<String> {
+        if (message == "unable to override alignment of packed union fields") return listOf(ALIGN_ATTR.replace(line, ""))
         val tag = TAG_ERROR.find(message)?.groupValues?.get(1) ?: return emptyList()
         if (!tag[0].isUpperCase() || ".$tag" !in line) return emptyList()
         val lower = tag.replaceFirstChar { it.lowercase() }.let { if (it in KEYWORDS) "@\"$it\"" else it }
@@ -45,6 +56,7 @@ object Migrations {
         return listOf(lower, snake).distinct().map { at.replace(line, ".$it") }
     }
 
+    private val ALIGN_ATTR = Regex("""\s+align\([^()]*\)""")
     private val TAG_ERROR = Regex("""(?:(?:enum|union) '.*' has no member|no field) named '(\w+)'""")
     /** Lowercase tags that are keywords, written `.@"struct"`. */
     private val KEYWORDS = setOf("struct", "enum", "union", "opaque", "fn", "anyframe", "error")
@@ -92,15 +104,30 @@ object Migrations {
         // std.mem.alignForward(addr, align) took no type.
         c = call(c, "std.mem.alignForward") { args -> if (args.size == 2) "std.mem.alignForward(usize, ${args[0]}, ${args[1]})" else null }
         c = call(c, "std.mem.alignBackward") { args -> if (args.size == 2) "std.mem.alignBackward(usize, ${args[0]}, ${args[1]})" else null }
+        // Casts that lost their type argument: the type comes from where the value goes.
+        c = call(c, "@qualCast") { args -> "@constCast(${args.last()})" }
+        c = call(c, "std.ComptimeStringMap") { args -> if (args.size == 2) "std.StaticStringMap(${args[0]}).initComptime(${args[1]})" else null }
+        c = call(c, "std.fmt.bufPrintZ") { args -> if (args.size == 3) "std.mem.printSentinel(${args[0]}, ${args[1]}, ${args[2]}, 0)" else null }
+        c = call(c, "std.meta.fieldNames") { args -> if (args.size == 1) "@typeInfo(${args[0]}).@\"struct\".field_names" else null }
+        // @Type(.{ .int = .{ .signedness = .unsigned, .bits = 10 } }) -> @Int(.unsigned, 10); floats -> std.meta.Float.
+        c = TYPE_INT.replace(c) { m -> "@Int(.${m.groupValues[1]}, ${m.groupValues[2]})" }
+        c = TYPE_FLOAT.replace(c) { m -> "@import(\"std\").meta.Float(${m.groupValues[1]})" }
+        // var s = T.initEmpty(); -> var s: T = .empty; (initFull: .full)
+        c = DECL_INIT.replace(c) { m -> "${m.groupValues[1]}: ${m.groupValues[2]} = .${m.groupValues[3].lowercase()};" }
+        // @splat(4, x) took the length; it comes from the result type now.
+        c = call(c, "@splat") { args -> if (args.size == 2) "@splat(${args[1]})" else null }
         // std.cstr.cmp(a, b) == 0 -> std.mem.orderZ(u8, a, b) == .eq
         c = CSTR_CMP.replace(c) { m -> "std.mem.orderZ(u8, ${m.groupValues[1]}, ${m.groupValues[2]}) ${m.groupValues[3]} .eq" }
-        // "{s}", .{std.fmt.fmtSliceHexLower(b)} -> "{x}", .{b}: a slice of bytes prints as hex itself now.
-        HEX_SLICE.find(c)?.let { m ->
-            if (c.split("{s}").size == 2) {
-                val spec = if (m.groupValues[1] == "Upper") "{X}" else "{x}"
-                c = c.replaceRange(m.range, m.groupValues[2]).replace("{s}", spec)
+        // "{s}", .{std.fmt.fmtSliceHexLower(b)} -> "{x}", .{b}: these wrappers became format specifiers.
+        FORMAT_WRAPPER.find(c)?.let { m ->
+            val holders = PLAIN_HOLDER.findAll(c).toList()
+            if (holders.size == 1) {
+                val spec = FORMAT_SPECS.getValue(m.groupValues[1])
+                c = c.replaceRange(m.range, m.groupValues[2]).replaceRange(holders[0].range, spec)
             }
         }
+        // A value with a format method prints with {f}: "{}", .{std.zig.fmtString(s)}
+        if (FORMATTER_CALL.containsMatchIn(c)) PLAIN_HOLDER.findAll(c).toList().singleOrNull()?.let { h -> if (h.value == "{}") c = c.replaceRange(h.range, "{f}") }
         // readIntBig(T, buf) -> readInt(T, buf, .big); writeIntLittle(T, buf, v) -> writeInt(T, buf, v, .little).
         for (prefix in listOf("std.mem.", "mem.")) for ((suffix, endian) in ENDIANS) {
             c = call(c, "${prefix}readInt$suffix") { args -> if (args.size == 2) "${prefix}readInt(${args[0]}, ${args[1]}, .$endian)" else null }
@@ -111,9 +138,11 @@ object Migrations {
         if (c != code) out += c
         // Habits from other languages, each tried as its own candidate.
         RUST_TRY.replace(code) { m -> "${m.groupValues[1]}try ${m.groupValues[2]}" }.takeIf { it != code }?.let { out += it }
-        RUST_AS.find(code)?.let { m ->
-            val (value, type) = m.destructured
-            for (cast in listOf("@as($type, $value)", "@intCast($value)", "@floatFromInt($value)", "@intFromFloat($value)", "@truncate($value)"))
+        (RUST_AS.find(code)?.let { it.groupValues[1] to it.groupValues[2] }
+            ?: C_CAST.find(code)?.let { it.groupValues[2] to it.groupValues[1] })?.let { (value, type) ->
+            val m = RUST_AS.find(code) ?: C_CAST.find(code)!!
+            // C casts and Rust's `as` keep the low bits when narrowing, as @truncate does; @intCast would panic.
+            for (cast in listOf("@as($type, $value)", "@truncate($value)", "@floatFromInt($value)", "@intFromFloat($value)", "@intCast($value)"))
                 out += code.replaceRange(m.range, cast)
         }
         POWER.find(code)?.let { m ->
@@ -302,13 +331,37 @@ object Migrations {
         return code.replaceRange(m.range.first, close + 1, call)
     }
 
+    /**
+     * A format method written before 0.15, `format(self, comptime fmt, options, writer: anytype) !void`:
+     * now `format(self, writer: *std.Io.Writer) std.Io.Writer.Error!void`, without the two discards.
+     * std.fmt calls it, not the program, so its parameters may change. Null for any other function.
+     */
+    fun formatMethod(function: ZigFunction): String? {
+        val lines = function.text.split("\n")
+        val m = OLD_FORMAT.find(lines[0]) ?: return null
+        val (self, fmt, options, writer) = m.destructured
+        val header = lines[0].replaceRange(m.range, "fn format($self, $writer: *std.Io.Writer) std.Io.Writer.Error!void {")
+        val discard = Regex("""^\s*_\s*=\s*(?:$fmt|$options)\s*;\s*$""")
+        return (listOf(header) + lines.drop(1).filterNot { discard.matches(it) }).joinToString("\n")
+    }
+
+    private val OLD_FORMAT = Regex("""fn format\(\s*(\w+\s*:\s*[^,]+?)\s*,\s*comptime\s+(\w+)\s*:\s*\[\]const u8\s*,\s*(\w+)\s*:\s*[\w.]+\s*,\s*(\w+)\s*:\s*anytype\s*,?\s*\)\s*!void\s*\{""")
+
     /** Deprecated in favor of a name that takes the same arguments: tried after the older one. */
     private val CURRENT = listOf("std.fmt.bufPrint(" to "std.mem.print(", "std.mem.indexOfScalar(" to "std.mem.findScalar(")
     private val CALL_OPTIONS = Regex("""\.\{\s*(?:\.modifier\s*=\s*\.(\w+)\s*)?}""")
     private val CSTR_CMP = Regex("""std\.cstr\.cmp\(([^,()]+),\s*([^,()]+)\)\s*(==|!=)\s*0""")
-    private val HEX_SLICE = Regex("""std\.fmt\.fmtSliceHex(Lower|Upper)\(([^()]+)\)""")
+    private val FORMAT_SPECS = mapOf("fmtSliceHexLower" to "{x}", "fmtSliceHexUpper" to "{X}", "fmtIntSizeDec" to "{B}", "fmtIntSizeBin" to "{Bi}")
+    private val FORMAT_WRAPPER = Regex("""std\.fmt\.(fmtSliceHexLower|fmtSliceHexUpper|fmtIntSizeDec|fmtIntSizeBin)\(([^()]+)\)""")
+    private val PLAIN_HOLDER = Regex("""\{s?}""")
+    private val FORMATTER_CALL = Regex("""std\.zig\.fmtString\(|std\.zig\.fmtId\(|std\.ascii\.hexEscape\(""")
+    private val TYPE_INT = Regex("""@Type\(\.\{\s*\.int\s*=\s*\.\{\s*\.signedness\s*=\s*\.(signed|unsigned)\s*,\s*\.bits\s*=\s*([^{}]+?)\s*}\s*}\)""")
+    private val TYPE_FLOAT = Regex("""@Type\(\.\{\s*\.float\s*=\s*\.\{\s*\.bits\s*=\s*([^{}]+?)\s*}\s*}\)""")
+    private val DECL_INIT = Regex("""((?:var|const)\s+\w+)\s*=\s*([\w.]+(?:\([^()]*\))?)\.init(Empty|Full)\(\);""")
     /** Rust's `?`: a call whose error goes to the caller. */
     private val RUST_TRY = Regex("""(=\s*|return\s+|\(\s*)([A-Za-z_][\w.]*\((?:[^()]|\([^()]*\))*\))\?""")
+    /** A C cast: (u8)x, (u8)(x + 1). */
+    private val C_CAST = Regex("""\(([iuf]\d+|usize|isize|c_int|c_uint|c_long)\)\s*([A-Za-z_][\w.]*(?:\([^()]*\))?|\([^()]*\))""")
     private val RUST_AS = Regex("""([A-Za-z_][\w.]*(?:\([^()]*\))?)\s+as\s+([iuf]\d+|usize|isize|c_int|c_uint|c_long)\b""")
     /** Python's power operator; `**` repeats arrays in Zig. Small powers only. */
     private val POWER = Regex("""\b([A-Za-z_]\w*)\s*\*\*\s*([23])\b""")
