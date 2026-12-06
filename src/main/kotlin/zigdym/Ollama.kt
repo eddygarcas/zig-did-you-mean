@@ -17,6 +17,8 @@ class OllamaException(message: String) : Exception(message)
  * last call: a duration like "30m", or -1 for until it is unloaded.
  */
 class Ollama(private val url: String, val model: String, private val keepAlive: Any = "30m") {
+    /** Called with Ollama's counts and timings for each answer, for measuring where time goes. */
+    var onStats: ((JsonObject) -> Unit)? = null
 
     fun chat(messages: List<Map<String, String>>, format: Any, temperature: Double, maxTokens: Int = 250): String {
         val body = mapOf(
@@ -28,7 +30,9 @@ class Ollama(private val url: String, val model: String, private val keepAlive: 
             // num_predict stops small models that never close the JSON string.
             "options" to OPTIONS + mapOf("temperature" to temperature, "num_predict" to maxTokens),
         ) + if (canThink) mapOf("think" to false) else emptyMap() // reasoning first would take far too long
-        return post("/api/chat", body, ANSWER_TIMEOUT)["message"].asJsonObject["content"].asString
+        val reply = post("/api/chat", body, ANSWER_TIMEOUT)
+        onStats?.invoke(reply)
+        return reply["message"].asJsonObject["content"].asString
     }
 
     /** Loads the model without asking anything, so the first real request doesn't wait for it. */

@@ -22,6 +22,8 @@ class MigrationsTest {
         assertEquals(listOf("for (items, 0..) |item, i| s += item * i;"), Migrations.line("for (items) |item, i| s += item * i;"))
         assertTrue(Migrations.line("var list = std.ArrayListUnmanaged(u8){};").contains("var list: std.ArrayList(u8) = .empty;"))
         assertEquals(emptyList<String>(), Migrations.line("const x = 5;"))
+        assertEquals(listOf("return std.mem.readInt(u32, buf, .big);"), Migrations.line("return std.mem.readIntBig(u32, buf);"))
+        assertEquals(listOf("    mem.writeInt(u16, &b, v, .little);"), Migrations.line("    mem.writeIntLittle(u16, &b, v);"))
         assertEquals(listOf("return @fieldParentPtr(\"b\", p);", "return @as(*Pair, @fieldParentPtr(\"b\", p));"),
             Migrations.line("return @fieldParentPtr(Pair, \"b\", p);"))
         assertEquals(listOf("    std.debug.print(\"x\", .{});"), Migrations.line("    std.debug.warn(\"x\", .{});"))

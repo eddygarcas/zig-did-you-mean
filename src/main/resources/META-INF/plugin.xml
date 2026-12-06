@@ -24,6 +24,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.8.1</p>
+        <ul>
+            <li><code>std.mem.readIntBig</code>, <code>readIntLittle</code>, <code>writeIntBig</code> and
+                <code>writeIntLittle</code> are updated to <code>readInt</code>/<code>writeInt</code> with the
+                byte order, without the model.</li>
+        </ul>
         <p>0.8.0</p>
         <ul>
             <li>Skills: short guides for one kind of mistake, given to the model only when the error or the

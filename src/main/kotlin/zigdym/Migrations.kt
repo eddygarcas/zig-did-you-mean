@@ -79,6 +79,13 @@ object Migrations {
             if (args.size == 3 && OPERAND.matches(args[2])) "@memcpy(${args[1]}[0..${args[2]}.len], ${args[2]})" else null
         }
         c = call(c, "std.mem.set") { args -> if (args.size == 3) "@memset(${args[1]}, ${args[2]})" else null }
+        // readIntBig(T, buf) -> readInt(T, buf, .big); writeIntLittle(T, buf, v) -> writeInt(T, buf, v, .little).
+        for (prefix in listOf("std.mem.", "mem.")) for ((suffix, endian) in ENDIANS) {
+            c = call(c, "${prefix}readInt$suffix") { args -> if (args.size == 2) "${prefix}readInt(${args[0]}, ${args[1]}, .$endian)" else null }
+            c = call(c, "${prefix}writeInt$suffix") { args ->
+                if (args.size == 3) "${prefix}writeInt(${args[0]}, ${args[1]}, ${args[2]}, .$endian)" else null
+            }
+        }
         if (c != code) out += c
         // A C-style dereference: *p = x;
         DEREF.find(code)?.let { m -> out += "${m.groupValues[1]}${m.groupValues[2]}.* =${m.groupValues[3]}" }
@@ -240,6 +247,7 @@ object Migrations {
         "long" to "i64", "char" to "u8", "byte" to "u8", "float" to "f32", "double" to "f64", "boolean" to "bool",
     )
     private val FOREIGN_TYPE = Regex("""((?::|\)\s|\[\])\s*(?:const\s+)?)(${FOREIGN.keys.joinToString("|")})\b(?!\s*[(.])""")
+    private val ENDIANS = listOf("Big" to "big", "Little" to "little", "Native" to "native")
     private val GPA = Regex("""^(\s*(?:pub\s+)?var\s+\w+)\s*=\s*std\.heap\.GeneralPurposeAllocator\(\.\{\s*}\)\{\s*};$""")
     private val DEREF = Regex("""^(\s*)\*(\w+)\s*=(.*)$""")
     private val OPERAND = Regex("""[A-Za-z_][\w.]*""")

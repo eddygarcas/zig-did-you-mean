@@ -16,16 +16,21 @@ class LiveModelTest {
         val models = System.getenv("ZIGDYM_MODELS")?.split(",").orEmpty()
         assumeTrue("ZIGDYM_MODELS is not set", models.isNotEmpty())
         val report = File("build/live-models.txt").apply { writeText("") }
+        // Where each case's time went: model requests, prompt and answer tokens, model and other time.
+        val timing = File("build/live-timing.tsv").apply { writeText("case\tverdict\tseconds\trequests\tprompt_tokens\tanswer_tokens\tprompt_s\tanswer_s\tload_s\tother_s\n") }
         val zig = ZigCompiler("zig", null, OutdatedStdTest.STD)
         for (model in models) {
             var raw = ""
-            val suggester = Suggester(zig, Ollama("http://localhost:11434", model, "10m"), onAnswer = { raw += it + "\n" })
+            val stats = mutableListOf<com.google.gson.JsonObject>()
+            val ollama = Ollama("http://localhost:11434", model, "10m").apply { onStats = { stats += it } }
+            val suggester = Suggester(zig, ollama, onAnswer = { raw += it + "\n" })
             val only = System.getenv("ZIGDYM_ONLY")?.split(",") // file names, to look into a few
             val results = File("src/test/testData/mistakes").listFiles()!!.sorted()
                 .filter { only == null || it.nameWithoutExtension in only }.map { file ->
                 val (source, hidden) = file.readText().split("// ---- hidden from the model\n")
                 val check = zig.check(source)
                 raw = ""
+                stats.clear()
                 val start = System.nanoTime()
                 val suggestion = check.errors.firstOrNull()?.let { suggester.suggest(source, check, it) }
                 val seconds = (System.nanoTime() - start) / 1e9
@@ -38,6 +43,11 @@ class LiveModelTest {
                 report.appendText("%-18s %-13s %5.1fs  %s\n".format(
                     file.nameWithoutExtension, verdict, seconds, suggestion?.replacement?.trim() ?: check.errors.firstOrNull()?.message))
                 if (verdict != "OK" && System.getenv("ZIGDYM_ONLY") != null) report.appendText(raw)
+                fun sum(key: String) = stats.sumOf { it[key]?.asLong ?: 0L }
+                val modelSeconds = sum("total_duration") / 1e9
+                timing.appendText(listOf(file.nameWithoutExtension, verdict, "%.1f".format(seconds), stats.size, sum("prompt_eval_count"),
+                    sum("eval_count"), "%.1f".format(sum("prompt_eval_duration") / 1e9), "%.1f".format(sum("eval_duration") / 1e9),
+                    "%.1f".format(sum("load_duration") / 1e9), "%.1f".format(seconds - modelSeconds)).joinToString("\t") + "\n")
                 verdict
             }
             report.appendText("== $model: ${results.groupingBy { it }.eachCount()}\n\n")
