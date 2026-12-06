@@ -159,6 +159,7 @@
         <applicationConfigurable parentId="tools" id="zigdym.settings" displayName="Zig Did You Mean"
                                  instance="zigdym.DidYouMeanConfigurable"/>
         <notificationGroup id="Zig Did You Mean" displayType="BALLOON"/>
+        <typedHandler implementation="zigdym.TypingHintTrigger"/>
     </extensions>
 
     <applicationListeners>

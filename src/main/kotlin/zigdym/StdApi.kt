@@ -93,7 +93,29 @@ class StdApi(private val std: File) {
             .mapNotNull { VALUE.find(it)?.groupValues?.get(1) }.filter { it != "_" }
     }
 
-    /** [type] as code names it from `std`: `Allocator.print` is `std.mem.Allocator.print`. */
+    /** Whether std declares [name], like `mem.trimStart` or `Io.Dir.max_path_bytes`. */
+    fun has(name: String): Boolean = find(name) != null
+
+    /** The doc comment of [name] if it says the declaration is deprecated. */
+    fun deprecation(name: String): String? {
+        val decl = find(name)?.takeIf { it.header >= 0 } ?: return null
+        val doc = generateSequence(decl.header - 1) { it - 1 }.takeWhile { it >= 0 && decl.lines[it].trim().startsWith("///") }
+            .map { decl.lines[it].trim().removePrefix("///").trim() }.toList().reversed().joinToString(" ")
+        return doc.takeIf { "deprecated" in it.lowercase() }
+    }
+
+    /**
+     * What std says to use instead of the deprecated [name], as code names it from `std`, if the note
+     * names one declaration that exists: `mem.indexOf` -> `std.mem.find`.
+     */
+    fun replacement(name: String): String? {
+        val note = deprecation(name) ?: return null
+        val named = INSTEAD.find(note)?.groupValues?.get(1)?.removePrefix("std.") ?: return null
+        val owner = name.substringBeforeLast('.', "")
+        return listOfNotNull(owner.ifEmpty { null }?.let { "$it.$named" }, named).firstOrNull(::has)?.let { "std.$it" }
+    }
+
+    /** [type] as code names it from `std`:`Allocator.print` is `std.mem.Allocator.print`. */
     fun qualified(type: String): String {
         val parts = type.split(".").filter { it.isNotEmpty() }
         if ((parts.size downTo 1).any { File(std, parts.take(it).joinToString("/") + ".zig").isFile }) return "std.$type"
@@ -184,6 +206,8 @@ class StdApi(private val std: File) {
         private val PARAM_TYPE = Regex(""":\s*(?:\*|\?|\[\]|const\s+)*([A-Z]\w*(?:\.[A-Z]\w*)?)\b""")
         private val BORING = setOf("Self", "Allocator", "Io", "T", "Error")
         private val MAKER = Regex("""^(?:from|init|limited|unlimited|of)""")
+        /** Deprecated in favor of `findScalar`. / Deprecated; use `SafeAllocator` instead. */
+        private val INSTEAD = Regex("""Deprecated(?:\s+in favou?r of|[,;:]?\s+use)\s+`((?:std\.)?\w+(?:\.\w+)*)`""", RegexOption.IGNORE_CASE)
         private val VALUE = Regex("""^\s*(\w+)\s*(?:,|=)""")
     }
 }

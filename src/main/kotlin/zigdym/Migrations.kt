@@ -42,6 +42,34 @@ object Migrations {
         ".iov_base =" to ".base =", ".iov_len =" to ".len =",
     )
 
+    /** An old name worth pointing out as it is typed, before the compiler sees it. */
+    data class Rename(val old: String, val new: String, val note: String? = null)
+
+    /**
+     * Renames that make sense on their own, at the moment the old name is typed: whole names (with the
+     * `(` of a call or the `.` before a member), not rewrites that need the arguments.
+     */
+    val TYPING: List<Rename> by lazy {
+        val typed = "takes only the value now; the type comes from where the result goes"
+        val out = mutableListOf<Rename>()
+        RENAMED.forEach { (old, new) -> out += Rename("$old(", "$new(") }
+        TYPED.filter { (old, new) -> old != new }.forEach { (old, new) -> out += Rename("$old(", "$new(", typed) }
+        for ((old, new) in STD_RENAMED) {
+            val (o, n) = if (old.endsWith("()") && new.endsWith("()")) old.dropLast(1) to new.dropLast(1) else old to new
+            if (TYPING_NAME.matches(o)) out += Rename(o, n)
+        }
+        out += Rename("std.mem.split(", "std.mem.splitSequence(")
+        out += Rename("std.mem.tokenize(", "std.mem.tokenizeAny(")
+        out += Rename("std.sort.sort(", "std.mem.sort(")
+        out += Rename("std.heap.GeneralPurposeAllocator(", "std.heap.DebugAllocator(")
+        out += Rename("std.mem.copy(", "@memcpy(", "takes the destination and the source, of the same length")
+        out += Rename("std.mem.set(", "@memset(", "takes the slice and the value")
+        out += Rename("std.ComptimeStringMap(", "std.StaticStringMap(", "takes only the value type; make it with .initComptime(pairs)")
+        out.distinctBy { it.old }.sortedByDescending { it.old.length }
+    }
+
+    private val TYPING_NAME = Regex("""^[@.]?\w+(?:\.\w+)*[(.]?$""")
+
     /**
      * Rewrites of [line] that the error [message] itself points to: an enum or union value that was
      * renamed to lowercase (`.Little` is `.little`, `.Struct` is `.@"struct"` now).

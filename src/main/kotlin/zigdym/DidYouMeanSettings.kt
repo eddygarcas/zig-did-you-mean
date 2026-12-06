@@ -8,6 +8,7 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.options.BoundConfigurable
 import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindIntText
 import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
@@ -27,6 +28,9 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var checkOutdated = true
         var suggestCurrentWay = true
         var reviewEdited = true
+        var typingHints = true
+        /** How long typing must stop before a hint is looked for. */
+        var typingDelayMs = 1000
     }
 
     fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
@@ -86,6 +90,12 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                     "Only one-line rewrites the compiler accepts are shown, and the same line elsewhere is then " +
                     "rewritten without the model.")
         }
+        row {
+            checkBox("Suggest current names while typing").bindSelected(values::typingHints)
+                .comment("When typing stops on an old name, such as std.mem.trimLeft( or @enumToInt(, a hint offers " +
+                    "the one your Zig has now. Nothing changes unless you press Alt+Enter.")
+        }
+        row("Pause before a hint (ms):") { intTextField(100..10_000).bindIntText(values::typingDelayMs) }
         row("Saved fixes:") {
             val count = label(savedFixes())
             button("Clear") {
