@@ -80,4 +80,26 @@ class MigrationsTest {
         assertTrue(!Suggester.keepsText("bufPrint(buf, \"hi {}\", .{name})", "bufPrint(buf, \"hi {s}??\", .{name})"))
         assertTrue(!Suggester.keepsText("eql(u8, s, \"yes\")", "eql(u8, s, \"no\")"))
     }
+
+    @Test
+    fun habitsFromOtherLanguages() {
+        fun has(line: String, expected: String) = assertTrue("$line -> ${Migrations.line(line)}", expected in Migrations.line(line))
+        has("    const n = std.fmt.parseInt(u32, s, 10)?;", "    const n = try std.fmt.parseInt(u32, s, 10);")
+        has("    const y = x as u32;", "    const y = @as(u32, x);")
+        has("    return x ** 2;", "    return x * x;")
+        has("    return c in \"aeiou\";", "    return std.mem.indexOfScalar(u8, \"aeiou\", c) != null;")
+        has("    var counts: u32[4] = .{ 0, 0, 0, 0 };", "    var counts: [4]u32 = .{ 0, 0, 0, 0 };")
+        has("    std.debug.printf(\"value %d of %s\\n\", x, name);", "    std.debug.print(\"value {d} of {s}\\n\", .{x, name});")
+        has("    return @call(.{}, twice, .{4});", "    return @call(.auto, twice, .{4});")
+        has("    return std.mem.alignForward(n, 8);", "    return std.mem.alignForward(usize, n, 8);")
+        has("    return std.cstr.cmp(a, b) == 0;", "    return std.mem.orderZ(u8, a, b) == .eq;")
+        has("    return std.fmt.bufPrint(buf, \"{s}\", .{std.fmt.fmtSliceHexLower(bytes)});", "    return std.fmt.bufPrint(buf, \"{x}\", .{bytes});")
+        assertTrue("an array repeated stays", Migrations.line("const z = [_]u8{0} ** 4;").none { "*" in it && "**" !in it })
+    }
+
+    @Test
+    fun printfSpecifiersMayBecomePlaceholders() {
+        assertTrue(Suggester.keepsText("printf(\"value %d\\n\", x);", "print(\"value {d}\\n\", .{x});"))
+        assertTrue(!Suggester.keepsText("printf(\"value %d\\n\", x);", "print(\"val {d}\\n\", .{x});"))
+    }
 }

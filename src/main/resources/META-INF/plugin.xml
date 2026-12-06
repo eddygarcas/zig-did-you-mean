@@ -24,6 +24,19 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.9.0</p>
+        <ul>
+            <li>No fix is shown for code zig doesn't analyse (a generic function, or a method nothing calls),
+                since the compiler couldn't check it.</li>
+            <li>A fix that leaves a syntax error in its own function is no longer accepted.</li>
+            <li>More fixes without the model: Rust's <code>?</code> and <code>as</code>, Python's
+                <code>**</code> and <code>in</code>, C's <code>printf</code> and array types,
+                <code>@call(.{}, ...)</code>, <code>alignForward</code>, <code>std.cstr.cmp</code>,
+                <code>fmtSliceHexLower</code>, and renames such as <code>std.os.exit</code>,
+                <code>std.math.fabs</code>, <code>@minimum</code> and <code>std.atomic.Atomic</code>.</li>
+            <li>Notes for the model on <code>BoundedArray</code>, mixing integer types,
+                <code>std.meta.trait</code>, <code>fixedBufferStream</code> and <code>std.crypto.random</code>.</li>
+        </ul>
         <p>0.8.1</p>
         <ul>
             <li><code>std.mem.readIntBig</code>, <code>readIntLittle</code>, <code>writeIntBig</code> and

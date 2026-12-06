@@ -98,6 +98,18 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertFalse(zig().isFixed(before, bad, 2, "    let x: u32 = 5;"))
     }
 
+    /** A one-line fix that leaves its own construct broken below isn't a fix: the old arms were still there. */
+    fun testSyntaxErrorTheFixLeftInItsFunctionIsNotHidden() {
+        val source = "pub fn grade(n: u8) u8 {\n    return match n {\n        1 => 10,\n        _ => 0,\n    };\n}\n"
+        val before = zig().check(source)
+        val half = source.replace("    return match n {", "    return if (n == 1) 10 else 0;")
+        assertFalse(zig().isFixed(before, zig().check(half), 2, "    return match n {", half))
+        // A second, unrelated syntax error in another function was only hidden.
+        val two = "pub fn a() void {\n    let x = 1;\n    _ = x;\n}\n\npub fn b() void {\n    let y = 2;\n    _ = y;\n}\n"
+        val oneFixed = two.replaceFirst("let x", "const x")
+        assertTrue(zig().isFixed(zig().check(two), zig().check(oneFixed), 2, "    let x = 1;", oneFixed))
+    }
+
     fun testSuggestionAppearsAndApplies() {
         // First answer is stale Zig that no longer compiles, so it must be retried and never shown.
         replies = listOf("var intro: [100]u8 = [_]u8{'0'} ** 100;", "var intro: [100]u8 = @splat('0');")

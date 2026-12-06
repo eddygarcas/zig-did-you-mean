@@ -60,14 +60,26 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
      * "use of undeclared identifier 'x'". A hidden mistake that merely mentions the name, like a
      * variable shadowing a parameter of the same name, doesn't count against the fix.
      */
-    fun isFixed(before: CheckResult, after: CheckResult, line: Int, original: String): Boolean {
+    fun isFixed(before: CheckResult, after: CheckResult, line: Int, original: String, fixed: String? = null): Boolean {
         if (after.stage < before.stage || after.errors.any { it.line == line }) return false
         val names = Regex("""[A-Za-z_]\w*""").findAll(original).map { "'${it.value}'" }.toSet()
+        // The function or block the line is in: a syntax error there is the fix's own leftover
+        // (`return match n {` made an `if`, with the old arms still below).
+        val scope = fixed?.let { scope(it.split("\n"), line) }
         return (after.errors - before.errors.toSet()).all { error ->
             // zig fmt reports only the first syntax error, so syntax errors further down were hidden too.
-            val wasHidden = after.stage > before.stage || (after.stage == Stage.PARSE && error.line > line)
+            val wasHidden = after.stage > before.stage ||
+                (after.stage == Stage.PARSE && error.line > line && (scope == null || error.line !in scope))
             wasHidden && (names.none { it in error.message } || !CAUSED_BY_FIX.containsMatchIn(error.message))
         }
+    }
+
+    /** Lines (1-based) of the function holding [line], and of a block that opens on it. */
+    private fun scope(lines: List<String>, line: Int): IntRange? {
+        val function = Functions.find(lines).firstOrNull { line in it.start..it.end }?.let { it.start..it.end }
+        val block = Functions.bodyEnd(lines, line - 1)?.let { line..(it + 1) }
+        val ranges = listOfNotNull(function, block)
+        return if (ranges.isEmpty()) null else ranges.minOf { it.first }..ranges.maxOf { it.last }
     }
 
     /**
@@ -92,6 +104,17 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         val lines = source.split("\n").toMutableList()
         lines.add(line - 1, lines[line - 1].takeWhile { it.isWhitespace() } + "if (true) @compileError(\"$PROBE\");")
         return check(lines.joinToString("\n")).errors.any { it.message == PROBE }
+    }
+
+    /**
+     * False only if zig surely skips [line] of [source], whose check is [base]: the probe went in and
+     * nothing reacted. Where a statement can't go (a switch arm, before @branchHint) it can't tell: true.
+     */
+    fun mayAnalyse(source: String, line: Int, base: CheckResult): Boolean {
+        val lines = source.split("\n").toMutableList()
+        lines.add(line - 1, lines[line - 1].takeWhile { it.isWhitespace() } + "if (true) @compileError(\"$PROBE\");")
+        val probed = check(lines.joinToString("\n"))
+        return probed.errors.any { it.message == PROBE } || probed.stage < base.stage
     }
 
     /** True if a rewrite of working code left it working: no new errors (or outdated uses) appeared. */

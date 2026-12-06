@@ -44,6 +44,7 @@ class Suggester(
         val lines = source.split("\n")
         val original = lines.getOrNull(error.line - 1)?.takeIf { it.isNotBlank() } ?: return null
         val pattern = Pattern.of(error.message, original)
+        var unchecked = false // zig doesn't analyse this line (generic, or nothing uses it): no fix can be checked
         fun attempt(code: String): Pair<String?, String?> { // replacement, or why it failed
             val replacement = original.takeWhile { it.isWhitespace() } + restoreEnding(code, original)
             if (code.isEmpty() || replacement.trim() == original.trim()) return null to "That does not change the line."
@@ -54,7 +55,15 @@ class Suggester(
             if (!keepsText(original, replacement)) return null to KEEP_TEXT
             val fixed = lines.toMutableList().also { it[error.line - 1] = replacement }.joinToString("\n")
             val after = zig.check(fixed)
-            if (zig.isFixed(check, after, error.line, original)) {
+            if (zig.isFixed(check, after, error.line, original, fixed)) {
+                // Errors zig finds before analysis (syntax, unknown names) say nothing about the rest.
+                // The probe is a statement, so only lines in a function body can be checked this way; the
+                // risk is there anyway: methods and generic functions that nothing in the file calls.
+                val inBody = Functions.find(fixed.split("\n")).any { error.line > it.start && error.line < it.end }
+                if (check.stage < Stage.TYPES && inBody && !zig.mayAnalyse(fixed, error.line, after)) {
+                    unchecked = true
+                    return null to "Zig doesn't analyse this code, so the fix can't be checked."
+                }
                 if (store?.isRejected(pattern.key, pattern.template(replacement)) == true) {
                     return null to "The programmer rejected that fix."
                 }
@@ -77,7 +86,9 @@ class Suggester(
 
         // Mechanical updates of older code first: the model tends to repeat the old API it remembers.
         for (candidate in Migrations.forError(original, error.message) + Migrations.line(original)) {
-            val replacement = attempt(candidate.trimStart()).first ?: continue
+            val replacement = attempt(candidate.trimStart()).first
+            if (unchecked) return null
+            replacement ?: continue
             return Suggestion(error.line, original, replacement, MIGRATED, error.message)
         }
         unmanaged(lines, check, error)?.let { return it }
@@ -93,6 +104,7 @@ class Suggester(
             val answer = ask(messages, temperature = round * 0.4) ?: return null
             val code = answer["replacement"]?.asString?.trim()?.lineSequence()?.first()?.trim().orEmpty()
             val (replacement, problem) = attempt(code)
+            if (unchecked) return null
             if (replacement != null) {
                 val reason = answer["reason"]?.asString.orEmpty()
                 // Names in `code` within the reason are blanked too, so a saved reason fits the next line's names.
@@ -153,6 +165,8 @@ class Suggester(
                     val fixed = (lines.subList(0, function.start - 1) + newLines + lines.subList(function.end, lines.size)).joinToString("\n")
                     val after = zig.check(fixed)
                     if (zig.isFunctionFixed(check, after, function.start, function.end, function.start + newLines.size - 1)) {
+                        // A function nothing uses, or a generic one, isn't analysed: the rewrite isn't checked.
+                        if (check.stage < Stage.TYPES && newLines.size > 2 && !zig.mayAnalyse(fixed, function.start + 1, after)) return null
                         val reason = answer["reason"]?.asString.orEmpty()
                         return Suggestion(function.start, original, replacement, reason, check.errors.firstOrNull { it.line == anchor }?.message ?: error.message, anchor - function.start)
                     }
@@ -249,7 +263,8 @@ class Suggester(
         private const val KEEP_TEXT = "Keep the text inside the strings as it is; only the {} placeholders may change."
         private val STRING = Regex(""""(?:[^"\\]|\\.)*"""")
         private val CHAR = Regex("""'([^'\\]|\\.)'""")
-        private val PLACEHOLDER = Regex("""\{[^{}]*}|\\n""")
+        /** `{d}`, a line end, or a C printf specifier (`%d`, `%5.2f`), which becomes a `{}` placeholder. */
+        private val PLACEHOLDER = Regex("""\{[^{}]*}|\\n|%[-+ #0]*\d*(?:\.\d+)?[diouxXeEfgGcsp]""")
 
         /**
          * Whether [replacement] keeps the text of [original]'s strings: the compiler can't tell `"hi {s}"`

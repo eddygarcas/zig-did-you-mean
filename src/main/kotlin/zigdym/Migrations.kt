@@ -26,7 +26,10 @@ object Migrations {
         "std.mem.tokenizeBackwards(" to "std.mem.tokenizeBackwardsAny(", "std.rand." to "std.Random.",
         "std.ChildProcess" to "std.process.Child", "std.math.min(" to "@min(", "std.math.max(" to "@max(",
         "std.mem.page_size" to "std.heap.pageSize()", ".popOrNull()" to ".pop()",
-        "@setCold(true)" to "@branchHint(.cold)",
+        "@setCold(true)" to "@branchHint(.cold)", "std.Target.current" to "@import(\"builtin\").target",
+        "std.builtin.Mode" to "std.builtin.OptimizeMode", "std.os.exit(" to "std.process.exit(",
+        "std.math.fabs(" to "@abs(", "std.math.absCast(" to "@abs(", "@minimum(" to "@min(", "@maximum(" to "@max(",
+        "@byteOffsetOf(" to "@offsetOf(", "std.atomic.Atomic(" to "std.atomic.Value(",
     )
 
     /**
@@ -59,6 +62,8 @@ object Migrations {
         }
         val simple = listOf(base, *results.toTypedArray()).flatMap { other(it) }
         results += simple
+        // A rule's result may itself use something deprecated since: also try it the newest way.
+        results += results.toList().map { r -> CURRENT.fold(r) { acc, (old, new) -> acc.replace(old, new) } }
         return results.filter { it != base }.map { it + tail }
     }
 
@@ -70,8 +75,8 @@ object Migrations {
             .replace("std.mem.tokenize(", "std.mem.tokenizeAny(").replace("mem.tokenize(", "mem.tokenizeAny(")
             .replace("std.sort.sort(", "std.mem.sort(")
         for ((old, new) in STD_RENAMED) c = c.replace(old, new)
-            // Renamed in 0.14; later deprecated in turn, which the outdated-code check then points out.
-            .replace("std.heap.GeneralPurposeAllocator(", "std.heap.DebugAllocator(")
+        // Renamed in 0.14; later deprecated in turn, which the outdated-code check then points out.
+        c = c.replace("std.heap.GeneralPurposeAllocator(", "std.heap.DebugAllocator(")
         // for (items) |item, i| -> for (items, 0..) |item, i|
         c = FOR_INDEX.replace(c) { m -> "for (${m.groupValues[1]}, 0..) |${m.groupValues[2]}, ${m.groupValues[3]}|" }
         // std.mem.copy(T, dst, src): src.len items into the start of dst. std.mem.set(T, dst, v).
@@ -79,6 +84,23 @@ object Migrations {
             if (args.size == 3 && OPERAND.matches(args[2])) "@memcpy(${args[1]}[0..${args[2]}.len], ${args[2]})" else null
         }
         c = call(c, "std.mem.set") { args -> if (args.size == 3) "@memset(${args[1]}, ${args[2]})" else null }
+        // @call(.{}, f, args) -> @call(.auto, f, args); .{ .modifier = .never_inline } -> .never_inline
+        c = call(c, "@call") { args ->
+            if (args.size != 3) null
+            else CALL_OPTIONS.matchEntire(args[0])?.let { m -> "@call(${m.groupValues[1].ifEmpty { "auto" }.let { ".$it" }}, ${args[1]}, ${args[2]})" }
+        }
+        // std.mem.alignForward(addr, align) took no type.
+        c = call(c, "std.mem.alignForward") { args -> if (args.size == 2) "std.mem.alignForward(usize, ${args[0]}, ${args[1]})" else null }
+        c = call(c, "std.mem.alignBackward") { args -> if (args.size == 2) "std.mem.alignBackward(usize, ${args[0]}, ${args[1]})" else null }
+        // std.cstr.cmp(a, b) == 0 -> std.mem.orderZ(u8, a, b) == .eq
+        c = CSTR_CMP.replace(c) { m -> "std.mem.orderZ(u8, ${m.groupValues[1]}, ${m.groupValues[2]}) ${m.groupValues[3]} .eq" }
+        // "{s}", .{std.fmt.fmtSliceHexLower(b)} -> "{x}", .{b}: a slice of bytes prints as hex itself now.
+        HEX_SLICE.find(c)?.let { m ->
+            if (c.split("{s}").size == 2) {
+                val spec = if (m.groupValues[1] == "Upper") "{X}" else "{x}"
+                c = c.replaceRange(m.range, m.groupValues[2]).replace("{s}", spec)
+            }
+        }
         // readIntBig(T, buf) -> readInt(T, buf, .big); writeIntLittle(T, buf, v) -> writeInt(T, buf, v, .little).
         for (prefix in listOf("std.mem.", "mem.")) for ((suffix, endian) in ENDIANS) {
             c = call(c, "${prefix}readInt$suffix") { args -> if (args.size == 2) "${prefix}readInt(${args[0]}, ${args[1]}, .$endian)" else null }
@@ -87,6 +109,23 @@ object Migrations {
             }
         }
         if (c != code) out += c
+        // Habits from other languages, each tried as its own candidate.
+        RUST_TRY.replace(code) { m -> "${m.groupValues[1]}try ${m.groupValues[2]}" }.takeIf { it != code }?.let { out += it }
+        RUST_AS.find(code)?.let { m ->
+            val (value, type) = m.destructured
+            for (cast in listOf("@as($type, $value)", "@intCast($value)", "@floatFromInt($value)", "@intFromFloat($value)", "@truncate($value)"))
+                out += code.replaceRange(m.range, cast)
+        }
+        POWER.find(code)?.let { m ->
+            val (x, n) = m.destructured
+            out += code.replaceRange(m.range, List(n.toInt()) { x }.joinToString(" * "))
+        }
+        IN_STRING.find(code)?.let { m ->
+            val (value, string) = m.destructured
+            out += code.replaceRange(m.range, "std.mem.indexOfScalar(u8, $string, $value) != null")
+        }
+        C_ARRAY_TYPE.replace(code) { m -> "${m.groupValues[1]}[${m.groupValues[3]}]${m.groupValues[2]}" }.takeIf { it != code }?.let { out += it }
+        printf(code)?.let { out += it }
         // A C-style dereference: *p = x;
         DEREF.find(code)?.let { m -> out += "${m.groupValues[1]}${m.groupValues[2]}.* =${m.groupValues[3]}" }
         // Type names from other languages, where a type goes (after `:`, before `{` of a function, in `[]`).
@@ -247,6 +286,37 @@ object Migrations {
         "long" to "i64", "char" to "u8", "byte" to "u8", "float" to "f32", "double" to "f64", "boolean" to "bool",
     )
     private val FOREIGN_TYPE = Regex("""((?::|\)\s|\[\])\s*(?:const\s+)?)(${FOREIGN.keys.joinToString("|")})\b(?!\s*[(.])""")
+    /** printf("x=%d\n", x) -> print("x={d}\n", .{x}), for std.debug.printf or a bare printf. */
+    private fun printf(code: String): String? {
+        val m = PRINTF.find(code) ?: return null
+        val open = m.range.last
+        val close = matching(code, open) ?: return null
+        val args = splitArgs(code.substring(open + 1, close))
+        val format = args.firstOrNull()?.takeIf { it.startsWith("\"") } ?: return null
+        val converted = PRINTF_SPEC.replace(format) { s ->
+            when (s.groupValues[1].last()) {
+                's' -> "{s}"; 'c' -> "{c}"; 'x' -> "{x}"; 'X' -> "{X}"; 'p' -> "{*}"; else -> "{d}"
+            }
+        }
+        val call = "std.debug.print($converted, .{${args.drop(1).joinToString(", ")}})"
+        return code.replaceRange(m.range.first, close + 1, call)
+    }
+
+    /** Deprecated in favor of a name that takes the same arguments: tried after the older one. */
+    private val CURRENT = listOf("std.fmt.bufPrint(" to "std.mem.print(", "std.mem.indexOfScalar(" to "std.mem.findScalar(")
+    private val CALL_OPTIONS = Regex("""\.\{\s*(?:\.modifier\s*=\s*\.(\w+)\s*)?}""")
+    private val CSTR_CMP = Regex("""std\.cstr\.cmp\(([^,()]+),\s*([^,()]+)\)\s*(==|!=)\s*0""")
+    private val HEX_SLICE = Regex("""std\.fmt\.fmtSliceHex(Lower|Upper)\(([^()]+)\)""")
+    /** Rust's `?`: a call whose error goes to the caller. */
+    private val RUST_TRY = Regex("""(=\s*|return\s+|\(\s*)([A-Za-z_][\w.]*\((?:[^()]|\([^()]*\))*\))\?""")
+    private val RUST_AS = Regex("""([A-Za-z_][\w.]*(?:\([^()]*\))?)\s+as\s+([iuf]\d+|usize|isize|c_int|c_uint|c_long)\b""")
+    /** Python's power operator; `**` repeats arrays in Zig. Small powers only. */
+    private val POWER = Regex("""\b([A-Za-z_]\w*)\s*\*\*\s*([23])\b""")
+    private val IN_STRING = Regex("""\b([A-Za-z_]\w*)\s+in\s+("(?:[^"\\]|\\.)*")""")
+    /** `var a: u32[4]` -> `var a: [4]u32` */
+    private val C_ARRAY_TYPE = Regex("""(:\s*)([A-Za-z_]\w*)\[(\w+)]""")
+    private val PRINTF = Regex("""(?:std\.debug\.)?\bprintf\(""")
+    private val PRINTF_SPEC = Regex("""(%[-+ #0]*\d*(?:\.\d+)?(?:l|ll|z|h)?[diouxXeEfgGcsp])""")
     private val ENDIANS = listOf("Big" to "big", "Little" to "little", "Native" to "native")
     private val GPA = Regex("""^(\s*(?:pub\s+)?var\s+\w+)\s*=\s*std\.heap\.GeneralPurposeAllocator\(\.\{\s*}\)\{\s*};$""")
     private val DEREF = Regex("""^(\s*)\*(\w+)\s*=(.*)$""")
