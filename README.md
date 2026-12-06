@@ -2,6 +2,8 @@
 
 JetBrains plugin: when a line of Zig doesn't compile, it suggests what you probably meant.
 
+![Older ArrayList code updated across the function with Alt+Enter](docs/media/arraylist-fix.gif)
+
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
@@ -75,6 +77,22 @@ languages, `new_*` for common mistakes.
 Settings (Ollama URL, model, zig path, how long to keep the model loaded): Settings | Tools | Zig Did You Mean.
 The model is loaded in the background while you edit Zig files, and stays loaded for the chosen time
 after the last edit (30 minutes by default). It uses the graphics memory the whole time.
+
+## Screenshots
+
+Code from an older Zig: `ArrayList` no longer keeps its allocator, so the whole function is updated.
+
+![Why the line is outdated](docs/media/01-arraylist-explained.png)
+![Alt+Enter previews the rewritten lines](docs/media/02-arraylist-alt-enter-preview.png)
+![The function after the fix](docs/media/03-arraylist-applied.png)
+
+A habit from another language, fixed by the model and checked by the compiler:
+
+![if without parentheses](docs/media/04-habit-if-parentheses.png)
+
+Code that still compiles but uses something std has deprecated:
+
+![std.fmt.allocPrint is outdated](docs/media/07-outdated-allocprint-alt-enter.png)
 
 ## Limits
 
