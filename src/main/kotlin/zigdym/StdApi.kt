@@ -115,7 +115,28 @@ class StdApi(private val std: File) {
         return listOfNotNull(owner.ifEmpty { null }?.let { "$it.$named" }, named).firstOrNull(::has)?.let { "std.$it" }
     }
 
-    /** [type] as code names it from `std`:`Allocator.print` is `std.mem.Allocator.print`. */
+    /**
+     * The public members of [type] that std doesn't deprecate, as (name, signature), and for each
+     * deprecated one the member it names instead, if any: `indexOf` -> `find`.
+     */
+    fun currentMembers(type: String): Pair<List<Pair<String, String>>, Map<String, String?>>? {
+        val all = members(type) ?: return null
+        val decl = find(type) ?: return null
+        val from = if (decl.header < 0) 0 else decl.header + 1
+        val to = decl.end ?: (decl.lines.size - 1)
+        val deprecated = mutableMapOf<String, String?>()
+        for ((name, _) in all) {
+            val pattern = Regex("""^\s*pub\s+(?:inline\s+)?(?:fn|const|var)\s+${Regex.escape(name)}\b""")
+            val at = (from..minOf(to, decl.lines.size - 1)).firstOrNull { pattern.containsMatchIn(decl.lines[it]) } ?: continue
+            val doc = generateSequence(at - 1) { it - 1 }.takeWhile { it >= 0 && decl.lines[it].trim().startsWith("///") }
+                .joinToString(" ") { decl.lines[it].trim().removePrefix("///") }
+            if ("deprecated" !in doc.lowercase()) continue
+            deprecated[name] = INSTEAD.find(doc)?.groupValues?.get(1)?.substringAfterLast('.')?.takeIf { r -> all.any { it.first == r } }
+        }
+        return all.filter { it.first !in deprecated } to deprecated
+    }
+
+    /** [type] as code names it from `std`: `Allocator.print` is `std.mem.Allocator.print`. */
     fun qualified(type: String): String {
         val parts = type.split(".").filter { it.isNotEmpty() }
         if ((parts.size downTo 1).any { File(std, parts.take(it).joinToString("/") + ".zig").isFile }) return "std.$type"

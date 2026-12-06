@@ -9,6 +9,7 @@ import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.keymap.KeymapUtil
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.popup.JBPopupFactory
 import com.intellij.psi.PsiFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,8 +28,9 @@ class TypingHintTrigger : TypedHandlerDelegate() {
 }
 
 /**
- * Once typing stops for a moment, offers the current name for an old one at the cursor, as a hint that
- * the intention key applies. Nothing changes unless it is pressed; typing on hides the hint.
+ * Once typing stops for a moment, offers the current name for an old one at the cursor, or (opt-in)
+ * the std members a small model's guesses point to after `std.mem.`, as a hint that the intention key
+ * applies. Nothing changes unless it is pressed; typing on hides the hint.
  */
 @Service(Service.Level.PROJECT)
 class TypingHintService(private val project: Project, private val scope: CoroutineScope) {
@@ -49,11 +51,58 @@ class TypingHintService(private val project: Project, private val scope: Corouti
                 val lineStart = document.getLineStartOffset(document.getLineNumber(caret))
                 Triple(lineStart, document.getText(com.intellij.openapi.util.TextRange(lineStart, caret)), document.text)
             } ?: return@launch
-            val hint = withContext(Dispatchers.IO) { TypingHints.find(before, source, std()) } ?: return@launch
-            withContext(Dispatchers.EDT) {
-                if (stale() || editor.caretModel.offset != lineStart + before.length) return@withContext
-                show(editor, lineStart, hint)
+            val caret = lineStart + before.length
+            val hint = withContext(Dispatchers.IO) { TypingHints.find(before, source, std()) }
+            if (hint != null) {
+                withContext(Dispatchers.EDT) { if (!stale() && editor.caretModel.offset == caret) show(editor, lineStart, hint) }
+                return@launch
             }
+            if (!settings.memberHints) return@launch
+            val target = MemberHints.target(before, source) ?: return@launch
+            val options = withContext(Dispatchers.IO) { members(target, source, caret) }
+            if (options.isEmpty()) return@launch
+            withContext(Dispatchers.EDT) { if (!stale() && editor.caretModel.offset == caret) show(editor, lineStart, target, options) }
+        }
+    }
+
+    /** The real members of the std type at [target] that a small model's guesses for this spot point to. */
+    private fun members(target: MemberHints.Target, source: String, caret: Int): List<MemberHints.Option> {
+        val (current, deprecated) = std()?.currentMembers(target.path) ?: return emptyList()
+        val values = DidYouMeanSettings.get().state
+        val ollama = Ollama(values.ollamaUrl, values.completionModel, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
+        val prefix = source.substring(maxOf(0, caret - CONTEXT_BEFORE), caret)
+        val suffix = source.substring(caret, minOf(source.length, caret + CONTEXT_AFTER))
+        val guesses = SAMPLES.mapNotNull { (temperature, seed) ->
+            runCatching { target.typed + ollama.fill(prefix, suffix, temperature, seed) }.getOrNull()
+        }
+        return MemberHints.rank(guesses, current, deprecated, target.typed)
+    }
+
+    private fun show(editor: Editor, lineStart: Int, target: MemberHints.Target, options: List<MemberHints.Option>) {
+        val document = editor.document
+        val start = lineStart + target.start
+        val end = start + target.typed.length
+        // Nothing to offer if the only option is what is typed already.
+        if (options.singleOrNull()?.name == target.typed) return
+        val marker = document.createRangeMarker(start, end)
+        val key = KeymapUtil.getFirstKeyboardShortcutText("ShowIntentionActions").ifEmpty { "Alt+Enter" }
+        val names = options.joinToString(", ") { it.name + (it.was?.let { w -> " (not $w)" } ?: "") }
+        HintManager.getInstance().showQuestionHint(editor, "Did you mean ${target.owner}.$names? $key", start, end) {
+            if (!marker.isValid || document.getText(marker.textRange) != target.typed) return@showQuestionHint false
+            fun insert(option: MemberHints.Option) {
+                if (!marker.isValid || document.getText(marker.textRange) != target.typed) return
+                WriteCommandAction.runWriteCommandAction(project, "Did You Mean", null, {
+                    document.replaceString(marker.startOffset, marker.endOffset, option.name)
+                    editor.caretModel.moveToOffset(marker.startOffset + option.name.length)
+                })
+                marker.dispose()
+            }
+            if (options.size == 1) insert(options.single())
+            else JBPopupFactory.getInstance().createPopupChooserBuilder(options)
+                .setTitle("${target.owner}.")
+                .setItemChosenCallback { insert(it) }
+                .createPopup().showInBestPositionFor(editor)
+            true
         }
     }
 
@@ -75,6 +124,10 @@ class TypingHintService(private val project: Project, private val scope: Corouti
     }
 
     private companion object {
+        /** Greedy first, then two samples, for different readings of the same spot. */
+        val SAMPLES = listOf(0.0 to 0, 0.7 to 1, 0.7 to 2)
+        const val CONTEXT_BEFORE = 3000
+        const val CONTEXT_AFTER = 1500
         val STD = ConcurrentHashMap<String, java.util.Optional<StdApi>>()
 
         /** The std of the configured zig, read once per zig. */

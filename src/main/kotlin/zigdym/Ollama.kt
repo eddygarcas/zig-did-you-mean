@@ -35,6 +35,18 @@ class Ollama(private val url: String, val model: String, private val keepAlive: 
         return reply["message"].asJsonObject["content"].asString
     }
 
+    /**
+     * What a fill-in-the-middle model writes between [prefix] and [suffix], up to the end of the line.
+     * Short and quick: [timeout] is what a hint while typing can wait.
+     */
+    fun fill(prefix: String, suffix: String, temperature: Double, seed: Int, timeout: Duration = Duration.ofSeconds(2)): String {
+        val body = mapOf(
+            "model" to model, "prompt" to prefix, "suffix" to suffix, "stream" to false, "keep_alive" to keepAlive,
+            "options" to OPTIONS + mapOf("temperature" to temperature, "seed" to seed, "num_predict" to 32, "stop" to listOf("\n")),
+        )
+        return post("/api/generate", body, timeout)["response"]?.asString.orEmpty().substringBefore('\n')
+    }
+
     /** Loads the model without asking anything, so the first real request doesn't wait for it. */
     fun load() {
         post("/api/generate", mapOf("model" to model, "keep_alive" to keepAlive, "options" to OPTIONS), LOAD_TIMEOUT)

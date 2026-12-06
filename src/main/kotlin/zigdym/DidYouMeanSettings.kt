@@ -31,6 +31,9 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var typingHints = true
         /** How long typing must stop before a hint is looked for. */
         var typingDelayMs = 1000
+        /** After `std.mem.`, rank its real members by what a small fill-in-the-middle model guesses. */
+        var memberHints = false
+        var completionModel = "qwen2.5-coder:1.5b"
     }
 
     fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
@@ -96,6 +99,12 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                     "the one your Zig has now. Nothing changes unless you press Alt+Enter.")
         }
         row("Pause before a hint (ms):") { intTextField(100..10_000).bindIntText(values::typingDelayMs) }
+        row {
+            checkBox("Also suggest std members after std.mem. and the like").bindSelected(values::memberHints)
+                .comment("A small, fast model guesses what comes next; only members your Zig's std really has, " +
+                    "and doesn't mark as deprecated, are offered. Needs the model below in Ollama.")
+        }
+        row("Model for these:") { textField().bindText(values::completionModel).align(AlignX.FILL) }
         row("Saved fixes:") {
             val count = label(savedFixes())
             button("Clear") {
