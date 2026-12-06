@@ -4,6 +4,8 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 
 ![Older ArrayList code updated across the function with Alt+Enter](docs/media/arraylist-fix.gif)
 
+Video (26 s): https://youtu.be/VzoCl-B6gjs
+
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).
