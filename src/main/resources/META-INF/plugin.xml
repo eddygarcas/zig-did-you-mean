@@ -26,6 +26,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.12.0</p>
+        <ul>
+            <li>The small model behind the suggestions after <code>std.mem.</code> can have its own Ollama URL, such as
+                a second Ollama on another graphics card, so these stay quick while the larger model works on a fix.
+                Empty, it uses the main Ollama URL as before.</li>
+        </ul>
         <p>0.11.0</p>
         <ul>
             <li>When typing stops on an old name, such as <code>std.mem.trimLeft(</code>, <code>@enumToInt(</code> or
