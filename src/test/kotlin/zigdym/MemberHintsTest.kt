@@ -58,7 +58,7 @@ class MemberHintsTest {
     fun liveMembersAfterAStdDot() {
         val model = System.getenv("ZIGDYM_MEMBERS")
         assumeTrue(model != null)
-        val ollama = Ollama("http://localhost:11434", model!!)
+        val ollama = Ollama(System.getenv("ZIGDYM_OLLAMA") ?: "http://localhost:11434", model!!)
         ollama.load()
         val report = StringBuilder()
         var hits = 0

@@ -34,9 +34,13 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         /** After `std.mem.`, rank its real members by what a small fill-in-the-middle model guesses. */
         var memberHints = false
         var completionModel = "qwen2.5-coder:1.5b"
+        /** Where the completion model runs, such as a second Ollama on another graphics card; empty means [ollamaUrl]. */
+        var completionUrl = ""
     }
 
-    fun ollama() = Ollama(values.ollamaUrl, values.model, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
+    private fun keepAlive(): Any = values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" }
+    fun ollama() = Ollama(values.ollamaUrl, values.model, keepAlive())
+    fun completionOllama() = Ollama(values.completionUrl.ifBlank { values.ollamaUrl }, values.completionModel, keepAlive())
 
     private var values = Values()
     override fun getState() = values
@@ -105,6 +109,11 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                     "and doesn't mark as deprecated, are offered. Needs the model below in Ollama.")
         }
         row("Model for these:") { textField().bindText(values::completionModel).align(AlignX.FILL) }
+        row("Ollama URL for these:") {
+            textField().bindText(values::completionUrl).align(AlignX.FILL)
+                .comment("Leave empty to use the Ollama URL above. A second Ollama, on another graphics card, " +
+                    "keeps these quick while the larger model is busy.")
+        }
         row("Saved fixes:") {
             val count = label(savedFixes())
             button("Clear") {

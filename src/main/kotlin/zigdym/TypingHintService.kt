@@ -68,8 +68,7 @@ class TypingHintService(private val project: Project, private val scope: Corouti
     /** The real members of the std type at [target] that a small model's guesses for this spot point to. */
     private fun members(target: MemberHints.Target, source: String, caret: Int): List<MemberHints.Option> {
         val (current, deprecated) = std()?.currentMembers(target.path) ?: return emptyList()
-        val values = DidYouMeanSettings.get().state
-        val ollama = Ollama(values.ollamaUrl, values.completionModel, values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" })
+        val ollama = DidYouMeanSettings.get().completionOllama()
         val prefix = source.substring(maxOf(0, caret - CONTEXT_BEFORE), caret)
         val suffix = source.substring(caret, minOf(source.length, caret + CONTEXT_AFTER))
         val guesses = SAMPLES.mapNotNull { (temperature, seed) ->

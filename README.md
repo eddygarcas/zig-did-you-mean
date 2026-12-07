@@ -52,6 +52,8 @@ Video (26 s): https://youtu.be/VzoCl-B6gjs
    fill-in-the-middle model (`qwen2.5-coder:1.5b`, about 50 ms a guess) guesses what comes next, and
    each guess only points at a real, current member of that std type; nothing it invents is shown.
    On the `std.X.` spots of the test code, the right member is among the options about half the time.
+   With two graphics cards, this model can run in a second Ollama (its own URL in the settings), so
+   hints stay quick while the larger model works on a fix.
 
 ## Skills: teaching the model your own fixes
 
