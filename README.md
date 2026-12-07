@@ -1,5 +1,8 @@
 # Zig Did You Mean
 
+[![JetBrains Marketplace](https://img.shields.io/jetbrains/plugin/v/37042?label=JetBrains%20Marketplace)](https://plugins.jetbrains.com/plugin/37042-zig-did-you-mean)
+[![Downloads](https://img.shields.io/jetbrains/plugin/d/37042)](https://plugins.jetbrains.com/plugin/37042-zig-did-you-mean)
+
 JetBrains plugin: when a line of Zig doesn't compile, it suggests what you probably meant.
 
 ![Older ArrayList code updated across the function with Alt+Enter](docs/media/arraylist-fix.gif)
