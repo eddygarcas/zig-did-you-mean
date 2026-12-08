@@ -1,7 +1,6 @@
 package zigdym
 
 import com.google.gson.JsonParser
-import com.intellij.codeInsight.hint.HintManager
 import com.intellij.codeInsight.intention.IntentionAction
 import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 import com.intellij.openapi.editor.Editor
@@ -11,7 +10,6 @@ import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiFile
-import com.intellij.ui.BrowserHyperlinkListener
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 
@@ -353,6 +351,5 @@ class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, privat
         else "After line ${step.after}:<pre>${StringUtil.escapeXmlEntities(step.example.trim())}</pre>" +
             "<small>Type it yourself (or your own version), then Alt+Enter for the next step.</small>"
 
-    private fun show(editor: Editor, html: String) =
-        HintManager.getInstance().showInformationHint(editor, html, BrowserHyperlinkListener.INSTANCE)
+    private fun show(editor: Editor, html: String) = Learning.showHint(editor, html)
 }

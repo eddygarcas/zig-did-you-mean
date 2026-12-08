@@ -9,6 +9,8 @@ JetBrains plugin: when a line of Zig doesn't compile, it suggests what you proba
 
 Video (26 s): https://youtu.be/VzoCl-B6gjs
 
+Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
+
 1. The Zig compiler finds the broken line.
 2. A local Ollama model proposes a replacement, guided by `src/main/resources/zig-rules.md`.
 3. The compiler checks the proposal. Only accepted ones are shown (Alt+Enter to apply).

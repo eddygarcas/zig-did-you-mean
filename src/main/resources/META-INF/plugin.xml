@@ -29,6 +29,11 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.15.1</p>
+        <ul>
+            <li>Learning mode and goal help: the hint chosen from the Alt+Enter menu stays open. On Wayland it
+                closed as soon as it appeared.</li>
+        </ul>
         <p>0.15.0</p>
         <ul>
             <li>Learning mode: when no pattern explains a mistake, the model picks one of the ideas, and checks

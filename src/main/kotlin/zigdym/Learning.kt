@@ -72,6 +72,14 @@ class LearningProgress : PersistentStateComponent<LearningProgress.Values> {
  * A mistake is an idea on a line's text, so editing the line starts over.
  */
 object Learning {
+
+    /**
+     * Shows [html] at the caret once the Alt+Enter menu that ran the step has closed: shown while it
+     * closes, the hint is hidden again at once (seen on Wayland).
+     */
+    fun showHint(editor: Editor, html: String) = com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+        if (!editor.isDisposed) HintManager.getInstance().showInformationHint(editor, html, BrowserHyperlinkListener.INSTANCE)
+    }
     private val levels = ConcurrentHashMap<String, Int>()
     /** Mistakes of each idea the plugin's fix just removed: those weren't fixed by the learner. */
     private val fixedByPlugin = ConcurrentHashMap<String, Int>()
@@ -186,6 +194,5 @@ class LearnStep(
         }
     }
 
-    private fun show(editor: Editor, html: String) =
-        HintManager.getInstance().showInformationHint(editor, html, BrowserHyperlinkListener.INSTANCE)
+    private fun show(editor: Editor, html: String) = Learning.showHint(editor, html)
 }
