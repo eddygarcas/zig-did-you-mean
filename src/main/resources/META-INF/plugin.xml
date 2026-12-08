@@ -26,6 +26,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.12.1</p>
+        <ul>
+            <li>The suggestions after <code>std.mem.</code> no longer fail silently when their model isn't loaded:
+                it is loaded along with the main model while you edit Zig, and if it was unloaded anyway, the first
+                suggestion waits for it.</li>
+        </ul>
         <p>0.12.0</p>
         <ul>
             <li>The small model behind the suggestions after <code>std.mem.</code> can have its own Ollama URL, such as

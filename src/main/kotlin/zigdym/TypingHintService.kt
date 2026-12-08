@@ -71,9 +71,16 @@ class TypingHintService(private val project: Project, private val scope: Corouti
         val ollama = DidYouMeanSettings.get().completionOllama()
         val prefix = source.substring(maxOf(0, caret - CONTEXT_BEFORE), caret)
         val suffix = source.substring(caret, minOf(source.length, caret + CONTEXT_AFTER))
-        val guesses = SAMPLES.mapNotNull { (temperature, seed) ->
-            runCatching { target.typed + ollama.fill(prefix, suffix, temperature, seed) }.getOrNull()
+        fun guess(temperature: Double, seed: Int) = target.typed + ollama.fill(prefix, suffix, temperature, seed)
+        val (temperature, seed) = SAMPLES.first()
+        // If the model isn't loaded (it was unloaded after a while, or Ollama just started), the first
+        // guess runs out of time: load it, which takes a few seconds once, and ask again.
+        val first = runCatching { guess(temperature, seed) }.getOrElse {
+            runCatching { ollama.load() }.getOrNull() ?: return emptyList()
+            DidYouMeanService.loadedCompletion = ollama
+            runCatching { guess(temperature, seed) }.getOrNull()
         }
+        val guesses = listOfNotNull(first) + SAMPLES.drop(1).mapNotNull { (t, s) -> runCatching { guess(t, s) }.getOrNull() }
         return MemberHints.rank(guesses, current, deprecated, target.typed)
     }
 

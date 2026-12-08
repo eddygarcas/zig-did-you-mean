@@ -250,9 +250,15 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         if (now - lastLoad < LOAD_EVERY_MS) return
         lastLoad = now
         scope.launch(Dispatchers.IO) {
-            val ollama = DidYouMeanSettings.get().ollama()
+            val settings = DidYouMeanSettings.get()
+            val ollama = settings.ollama()
             // Problems are reported by the first real request, where the user sees why.
             if (runCatching { ollama.load() }.isSuccess) loaded = ollama
+            // The hints after std.mem. wait only briefly for an answer, too briefly for a model to load.
+            if (settings.state.memberHints) {
+                val completion = settings.completionOllama()
+                if (runCatching { completion.load() }.isSuccess) loadedCompletion = completion
+            }
         }
     }
 
@@ -322,6 +328,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         /** The model this plugin loaded, if any: only that one is unloaded when the IDE closes. */
         @Volatile var loaded: Ollama? = null
             private set
+        /** The same for the model behind the hints after `std.mem.`. */
+        @Volatile var loadedCompletion: Ollama? = null
 
         /** Shared by all projects: a mistake learned in one is fixed the same way in the others. */
         val store by lazy { FixStore(PathManager.getConfigDir().resolve("zig-did-you-mean/saved-fixes.json").toFile()) }
