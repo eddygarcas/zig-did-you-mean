@@ -62,6 +62,8 @@ class DidYouMeanTest : BasePlatformTestCase() {
             ollamaUrl = "http://127.0.0.1:${ollama.address.port}"
         })
         DidYouMeanService.store.clear()
+        LearningProgress.get().reset()
+        Learning.forget()
         project.service<DidYouMeanService>().forgetAnswers() // the light test project is shared between tests
     }
 
@@ -70,6 +72,7 @@ class DidYouMeanTest : BasePlatformTestCase() {
             ollama.stop(0)
             DidYouMeanSettings.get().loadState(DidYouMeanSettings.Values())
             DidYouMeanService.store.clear()
+            LearningProgress.get().reset()
         } finally {
             super.tearDown()
         }
@@ -178,6 +181,58 @@ class DidYouMeanTest : BasePlatformTestCase() {
         myFixture.launchAction(myFixture.findSingleIntention("Explain the idea behind this"))
         myFixture.launchAction(myFixture.findSingleIntention("Show an example"))
         assertEquals("nothing was changed", source, myFixture.editor.document.text)
+    }
+
+    /** Each mistake fixed alone takes some help away: first the fix, then the hints, until "I'm stuck". */
+    fun testLearningHelpFadesAsTheLearnerFixesMistakesAlone() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("    return items.len;")
+        val broken = "pub fn count(items: []const i32) usize {\n    return items.length;\n}\n"
+        val fixed = broken.replace("items.length", "items.len")
+        fun mark() = myFixture.doHighlighting().single { it.description?.startsWith("no member named 'length'") == true }.description!!
+        fun type(text: String) {
+            com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project) { myFixture.editor.document.setText(text) }
+            com.intellij.psi.PsiDocumentManager.getInstance(project).commitAllDocuments()
+            highlightAndWait()
+        }
+
+        highlightAndWait(broken)
+        assertTrue(mark().endsWith("Alt+Enter: a hint"))
+        type(fixed)
+        assertEquals(1, LearningProgress.get().fixedAlone("slice-len"))
+
+        // Once: the hints, but an example where the fix was.
+        type(broken.replace("items", "list"))
+        assertTrue(mark().contains("You fixed this once before"))
+        myFixture.editor.caretModel.moveToOffset(myFixture.editor.document.text.indexOf("length"))
+        myFixture.launchAction(myFixture.findSingleIntention("Give me a hint"))
+        myFixture.launchAction(myFixture.findSingleIntention("Explain the idea behind this"))
+        assertTrue(myFixture.availableIntentions.none { it.text.startsWith("Did you mean") })
+        myFixture.launchAction(myFixture.findSingleIntention("Show an example"))
+        type(fixed.replace("items", "list"))
+        assertEquals(2, LearningProgress.get().fixedAlone("slice-len"))
+
+        // Twice: only the mark, until the learner is stuck.
+        type(broken.replace("items", "xs"))
+        assertTrue(mark().contains("You fixed this 2 times before"))
+        myFixture.editor.caretModel.moveToOffset(myFixture.editor.document.text.indexOf("length"))
+        myFixture.launchAction(myFixture.findSingleIntention("I'm stuck: give me a hint"))
+        assertEquals(Help.NO_FIX, LearningProgress.get().help("slice-len"))
+        myFixture.findSingleIntention("Explain the idea behind this")
+    }
+
+    /** The plugin's fix isn't the learner's: the help stays. */
+    fun testApplyingThePluginsFixDoesNotCountAsLearned() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("    return items.len;")
+        val source = "pub fn total(items: []const i32) usize {\n    return items.length;\n}\n"
+        highlightAndWait(source)
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("length"))
+        myFixture.launchAction(myFixture.findSingleIntention("Give me a hint"))
+        myFixture.launchAction(myFixture.findSingleIntention("Explain the idea behind this"))
+        myFixture.launchAction(myFixture.findSingleIntention("Did you mean: return items.len;"))
+        highlightAndWait()
+        assertEquals(0, LearningProgress.get().fixedAlone("slice-len"))
     }
 
     private fun highlightAndWait(source: String, name: String = "main.zig") {

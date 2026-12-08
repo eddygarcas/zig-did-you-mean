@@ -29,6 +29,12 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.14.0</p>
+        <ul>
+            <li>Learning mode's help fades as you learn: once you have fixed a kind of mistake on your own,
+                Alt+Enter ends with an example instead of the fix; after twice, the line is only marked, and
+                "I'm stuck" brings the hints back. Settings shows how many ideas you have learned.</li>
+        </ul>
         <p>0.13.0</p>
         <ul>
             <li>Learning mode (Settings, off by default), for people learning Zig. Every line that doesn't compile is

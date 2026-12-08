@@ -90,6 +90,15 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                     "hint first, then the idea behind it (compared with Ruby) with a link to the language reference, " +
                     "and only then the fix or an example.")
         }
+        row("Ideas learned:") {
+            fun learned() = LearningProgress.get().learned.let { if (it == 1) "1 idea" else "$it ideas" }
+            val count = label(learned())
+            button("Start over") {
+                LearningProgress.get().reset()
+                count.component.text = learned()
+            }.comment("Each time you fix a mistake on your own, its idea gets less help: after once, Alt+Enter ends " +
+                "with an example instead of the fix; after twice, only the mark, and \"I'm stuck\" brings the hints back.")
+        }
         row {
             checkBox("Point out outdated code").bindSelected(values::checkOutdated)
                 .comment("Code that compiles but uses what your Zig's standard library marks as deprecated.")

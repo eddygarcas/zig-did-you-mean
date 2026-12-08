@@ -63,6 +63,12 @@ Video (26 s): https://youtu.be/VzoCl-B6gjs
    patterns on the compiler's message and the code, not by the model; the tests compile every
    example with your Zig, and check which idea each of the Ruby habits in `src/test/testData/ruby`
    and the other test mistakes gets, so none gets an idea that doesn't fit.
+   The help fades as you learn (`Learning.kt`): once you have fixed an idea's mistake on your own,
+   Alt+Enter ends with an example instead of the fix; after twice, the line is only marked, and
+   "I'm stuck" brings the hints back (and that idea one level of help). A fix counts as yours when
+   the mistake goes away without the plugin's fix, and zig gets at least as far as before, so a new
+   syntax error that only hides it doesn't count. Settings shows how many ideas you have learned,
+   with a button to start over.
 
 ## Skills: teaching the model your own fixes
 

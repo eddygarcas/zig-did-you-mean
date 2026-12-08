@@ -53,6 +53,8 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         },
     )
     private val reviewJobs = ConcurrentHashMap<VirtualFile, Request>()
+    /** Per file, in learning mode: how far zig got last time, and how many mistakes of each idea it had. */
+    private val mistakes = ConcurrentHashMap<VirtualFile, Pair<Stage, Map<String, Int>>>()
 
     /** The functions of each file as first seen: those are not "edited", and aren't reviewed. */
     private val baselines = ConcurrentHashMap<VirtualFile, Set<String>>()
@@ -100,9 +102,21 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             if (suggestion == null && !outdated) return@mapNotNull null
             Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
         }
+        trackFixes(file, check.stage, if (learning) findings else emptyList())
         val current = findings + idioms(file, source, zig, check, findings.map { it.line }.toSet())
         // One mark per line: a compile error first, then a rule, then the review.
         return (current + reviews(file, source, zig, check, current.map { it.line }.toSet())).distinctBy { it.line }
+    }
+
+    /** In learning mode, which mistakes went away since the last check: those the learner fixed on their own count. */
+    private fun trackFixes(file: VirtualFile, stage: Stage, findings: List<Finding>) {
+        if (!DidYouMeanSettings.get().state.learningMode) {
+            mistakes.remove(file)
+            return
+        }
+        val counts = findings.mapNotNull { it.concept?.id }.groupingBy { it }.eachCount()
+        val previous = mistakes.put(file, stage to counts) ?: return
+        Learning.recordFixed(previous.second, previous.first, counts, stage, LearningProgress.get())
     }
 
     /**
@@ -302,6 +316,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         rewrites.clear()
         reviews.clear()
         baselines.clear()
+        mistakes.clear()
         lastLoad = 0
     }
 

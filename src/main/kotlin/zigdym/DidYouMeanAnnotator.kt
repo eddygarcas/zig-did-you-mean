@@ -37,7 +37,7 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             val indent = f.text.length - f.text.trimStart().length
             val s = f.suggestion
             if (f.error != null) { // learning mode: the compiler's words, and a hint before any fix
-                val message = f.error + if (f.concept != null) "\nAlt+Enter: a hint" else ""
+                val message = f.error + (f.concept?.let { "\n" + learningNote(it) } ?: "")
                 val annotation = holder.newAnnotation(HighlightSeverity.ERROR, message)
                     .range(TextRange(range.startOffset + indent, range.endOffset))
                 when {
@@ -56,6 +56,16 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement, title(s))).withFix(RejectSuggestion(s))
             annotation.create()
         }
+    }
+}
+
+/** Under a mistake in learning mode: less help as the learner fixes this idea's mistakes on their own. */
+private fun learningNote(concept: Concept): String {
+    val times = LearningProgress.get().fixedAlone(concept.id)
+    return when (Help.after(times)) {
+        Help.FULL -> "Alt+Enter: a hint"
+        Help.NO_FIX -> "You fixed this once before. Alt+Enter: a hint"
+        Help.MARK_ONLY -> "You fixed this $times times before: you know this one."
     }
 }
 
