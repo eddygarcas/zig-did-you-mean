@@ -149,6 +149,37 @@ class DidYouMeanTest : BasePlatformTestCase() {
         assertTrue("the model was asked again", requests.get() > 1)
     }
 
+    /** Learning mode marks the line at once, then Alt+Enter gives a hint, the idea, and only then the fix. */
+    fun testLearningModeStepsFromAHintToTheFix() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("    return items.len;")
+        val source = "pub fn count(items: []const i32) usize {\n    return items.length;\n}\n"
+        myFixture.configureByText("main.zig", source)
+        // Marked before the model has answered.
+        assertTrue(myFixture.doHighlighting().any { it.description?.startsWith("no member named 'length'") == true })
+        highlightAndWait()
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("length"))
+        assertTrue("no fix before the hints", myFixture.availableIntentions.none { it.text.startsWith("Did you mean") })
+        myFixture.launchAction(myFixture.findSingleIntention("Give me a hint"))
+        myFixture.launchAction(myFixture.findSingleIntention("Explain the idea behind this"))
+        myFixture.launchAction(myFixture.findSingleIntention("Did you mean: return items.len;"))
+        assertEquals(source.replace("items.length", "items.len"), myFixture.editor.document.text)
+    }
+
+    /** Without a fix, the mistake is still marked and explained, and the last step is an example. */
+    fun testLearningModeExplainsWhatTheModelCantFix() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("nonsense")
+        val source = "pub fn isAdmin(role: []const u8) bool {\n    return role == \"admin\";\n}\n"
+        highlightAndWait(source)
+        assertTrue(myFixture.doHighlighting().any { it.description?.startsWith("cannot compare strings with ==") == true })
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("role =="))
+        myFixture.launchAction(myFixture.findSingleIntention("Give me a hint"))
+        myFixture.launchAction(myFixture.findSingleIntention("Explain the idea behind this"))
+        myFixture.launchAction(myFixture.findSingleIntention("Show an example"))
+        assertEquals("nothing was changed", source, myFixture.editor.document.text)
+    }
+
     private fun highlightAndWait(source: String, name: String = "main.zig") {
         myFixture.configureByText(name, source)
         highlightAndWait()

@@ -85,12 +85,18 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             else jobs[file] = Request(source, request(file, source, zig, check, missing))
         }
         val outdated = check.stage == Stage.OUTDATED
+        val learning = DidYouMeanSettings.get().state.learningMode && !outdated
         val findings = all.take(MAX_OUTDATED).mapNotNull { error ->
             // The line may have moved since the answer was cached.
             val suggestion = if (error in known) answers[key(lines, error)]?.orElse(null)?.let { it.copy(line = error.line - it.offset) }
                 // A function fix may reach past the lines the cache key covers.
                 ?.takeIf { it.line >= 1 && lines.drop(it.line - 1).take(it.original.count { c -> c == '\n' } + 1).joinToString("\n") == it.original }
             else null
+            if (learning) {
+                // Every error is marked, at once: a learner needs to see that something is wrong before any fix.
+                return@mapNotNull Finding(error.line, lines[error.line - 1], null, false, suggestion,
+                    error.message, Concepts.find(error, lines), zig.langref)
+            }
             if (suggestion == null && !outdated) return@mapNotNull null
             Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
         }

@@ -6,8 +6,19 @@ import com.google.gson.JsonParser
 /**
  * Something to show on one line: a compile error with a suggestion, or code that works but isn't the
  * current way ([weak]), with or without a suggestion so far. [note] is shown under the suggestion.
+ * In learning mode, also a compile error without one: [error] is the compiler's message, [concept] the
+ * Zig idea behind it, if one fits, and [docs] where the Zig language reference is.
  */
-data class Finding(val line: Int, val text: String, val note: String?, val weak: Boolean, val suggestion: Suggestion?)
+data class Finding(
+    val line: Int,
+    val text: String,
+    val note: String?,
+    val weak: Boolean,
+    val suggestion: Suggestion?,
+    val error: String? = null,
+    val concept: Concept? = null,
+    val docs: String? = null,
+)
 
 /**
  * [error] is the compiler's message for the line, which together with [original] identifies the saved fix.

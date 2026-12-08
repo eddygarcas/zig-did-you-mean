@@ -20,12 +20,25 @@
             <li>While you type, an old name such as <code>std.mem.trimLeft(</code> or <code>@enumToInt(</code> gets a hint
                 with the one your Zig has now. Nothing changes unless you press Alt+Enter.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
+            <li>Learning mode, for people learning Zig: mistakes are explained before they are fixed. Alt+Enter gives
+                a question first, then the idea behind the mistake, compared with Ruby, with a link to the language
+                reference, and only then the fix.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
         <p>Requires Zig 0.14 or newer, and Ollama with a model such as <code>qwen3:14b</code>
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.13.0</p>
+        <ul>
+            <li>Learning mode (Settings, off by default), for people learning Zig. Every line that doesn't compile is
+                marked at once, and Alt+Enter goes one step at a time: a question that points at the idea, then the
+                idea itself compared with the Ruby habit behind the mistake, with a link to the language reference
+                that comes with your Zig, and only then the fix, or an example when there is none.</li>
+            <li>About 35 ideas so far, from <code>.len</code> and <code>null</code> to <code>orelse</code>,
+                <code>try</code> and comparing strings with <code>std.mem.eql</code>. Every example in them is
+                compiled by the tests.</li>
+        </ul>
         <p>0.12.1</p>
         <ul>
             <li>The suggestions after <code>std.mem.</code> no longer fail silently when their model isn't loaded:

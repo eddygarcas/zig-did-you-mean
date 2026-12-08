@@ -54,6 +54,15 @@ Video (26 s): https://youtu.be/VzoCl-B6gjs
    On the `std.X.` spots of the test code, the right member is among the options about half the time.
    With two graphics cards, this model can run in a second Ollama (its own URL in the settings), so
    hints stay quick while the larger model works on a fix.
+9. Learning mode (off by default, Settings): for people learning Zig, mistakes are explained before
+   they are fixed. Every line that doesn't compile is marked at once with the compiler's message, and
+   Alt+Enter goes one step further each time: a question that points at the idea, then the idea
+   itself compared with the Ruby habit behind the mistake, with a link to that section of the
+   language reference that comes with your Zig, and only then the fix (or an example when there is
+   none). The ideas are written by hand in `src/main/resources/learning/concepts.md` and picked by
+   patterns on the compiler's message and the code, not by the model; the tests compile every
+   example with your Zig, and check which idea each of the Ruby habits in `src/test/testData/ruby`
+   and the other test mistakes gets, so none gets an idea that doesn't fit.
 
 ## Skills: teaching the model your own fixes
 
@@ -119,6 +128,8 @@ Code that still compiles but uses something std has deprecated:
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
 - Hints while typing appear for characters you type, not for text a completion inserts.
+- Learning mode explains about 35 ideas, compared with Ruby; other mistakes are marked with the
+  compiler's message and get the usual fix.
 
 ## License
 

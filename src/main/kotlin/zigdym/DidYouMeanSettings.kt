@@ -36,6 +36,8 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var completionModel = "qwen2.5-coder:1.5b"
         /** Where the completion model runs, such as a second Ollama on another graphics card; empty means [ollamaUrl]. */
         var completionUrl = ""
+        /** Mistakes are explained step by step (a question, the idea, then the fix) instead of fixed at once. */
+        var learningMode = false
     }
 
     private fun keepAlive(): Any = values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" }
@@ -81,6 +83,12 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         }
         row("Zig executable:") {
             textField().bindText(values::zigPath).align(AlignX.FILL).comment("Leave empty to find it automatically.")
+        }
+        row {
+            checkBox("Learning mode: explain mistakes step by step").bindSelected(values::learningMode)
+                .comment("For people learning Zig. Every line that doesn't compile is marked, and Alt+Enter gives a " +
+                    "hint first, then the idea behind it (compared with Ruby) with a link to the language reference, " +
+                    "and only then the fix or an example.")
         }
         row {
             checkBox("Point out outdated code").bindSelected(values::checkOutdated)

@@ -36,6 +36,18 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             val range = document.lineRange(f.line, f.text) ?: continue
             val indent = f.text.length - f.text.trimStart().length
             val s = f.suggestion
+            if (f.error != null) { // learning mode: the compiler's words, and a hint before any fix
+                val message = f.error + if (f.concept != null) "\nAlt+Enter: a hint" else ""
+                val annotation = holder.newAnnotation(HighlightSeverity.ERROR, message)
+                    .range(TextRange(range.startOffset + indent, range.endOffset))
+                when {
+                    f.concept != null -> annotation.withFix(LearnStep(f.concept, s, f.docs, f.text))
+                    s != null -> annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement, title(s)))
+                }
+                if (s != null) annotation.withFix(RejectSuggestion(s))
+                annotation.create()
+                continue
+            }
             // Code that works but isn't the current way gets a gentler mark than code that doesn't compile.
             val severity = if (f.weak) HighlightSeverity.WEAK_WARNING else HighlightSeverity.WARNING
             val message = listOfNotNull(s?.let(::title), f.note, s?.reason?.ifBlank { null })
@@ -48,7 +60,7 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
 }
 
 /** A one-line fix shows the new line; a function fix, how much of it changes (the preview shows the diff). */
-private fun title(s: Suggestion): String {
+internal fun title(s: Suggestion): String {
     if (!s.isFunction) return "Did you mean: ${s.replacement.trim()}"
     val name = Regex("""\bfn\s+(\w+)""").find(s.original)?.groupValues?.get(1) ?: "the function"
     val changed = s.changedLines.let { if (it == 1) "1 line changes" else "$it lines change" }

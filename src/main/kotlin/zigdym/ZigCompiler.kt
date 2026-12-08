@@ -26,13 +26,24 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     fun version(): String = run("", "version", capture = ProcessBuilder::redirectOutput).trim()
 
     /** The standard library of the zig that runs here (version managers pick it per project). */
-    val stdApi: StdApi? by lazy {
+    val stdApi: StdApi? by lazy { libDir?.let { File(it, "std") }?.takeIf { it.isDirectory }?.let(::StdApi) }
+
+    private val libDir: File? by lazy {
         val dir = file?.parentFile ?: File("").absoluteFile
         val output = run("", "env", capture = ProcessBuilder::redirectOutput)
-        val lib = Regex("""\.lib_dir = "((?:\\.|[^"\\])*)"""").find(output)?.groupValues?.get(1)?.replace("\\\\", "\\")
+        Regex("""\.lib_dir = "((?:\\.|[^"\\])*)"""").find(output)?.groupValues?.get(1)?.replace("\\\\", "\\")
             ?.let { File(it).let { f -> if (f.isAbsolute) f else File(dir, f.path) } }
-        lib?.let { File(it, "std") }?.takeIf { it.isDirectory }?.let(::StdApi)
     }
+
+    /**
+     * The Zig language reference for this zig: the copy that comes with it, else the website's for its
+     * version. Remembered per zig, as asking zig takes a moment.
+     */
+    val langref: String? get() = LANGREF.computeIfAbsent(zig + "\n" + file?.parentFile) {
+        val local = libDir?.parentFile?.let { File(it, "doc/langref.html") }?.takeIf { it.isFile }
+        java.util.Optional.ofNullable(local?.toURI()?.toString()
+            ?: runCatching { version() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { "https://ziglang.org/documentation/$it/" })
+    }.orElse(null)
 
     /** [code] as `zig fmt` lays it out, or null if it doesn't parse. */
     fun format(code: String): String? = run(code, "fmt", "--stdin", capture = ProcessBuilder::redirectOutput).ifBlank { null }
@@ -271,6 +282,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     }
 
     private companion object {
+        val LANGREF = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<String>>()
         const val OWN = "<stdin>"
         val OWN_LINE = Regex("""<stdin>:(\d+):\d+""")
         val UNRESOLVED = Regex("no module named|unable to load|outside module path")
