@@ -69,6 +69,22 @@ Video (26 s): https://youtu.be/VzoCl-B6gjs
    the mistake goes away without the plugin's fix, and zig gets at least as far as before, so a new
    syntax error that only hides it doesn't count. Settings shows how many ideas you have learned,
    with a button to start over.
+   When no pattern explains a mistake, the model picks an idea from the same catalogue (`Concepts.pick`),
+   in the background: only one of its ids, or none. It is then asked a second, narrower question, whether
+   following that idea's explanation fixes this exact error, and the idea is taught only if it says yes;
+   the explanation says the model chose it. An unused function parameter is never sent, as the mistake is
+   elsewhere in the function. `ZIGDYM_PICK=<model>` runs `ConceptsTest.livePicks` over all the test
+   mistakes and writes the picks to `build/live-picks.tsv`.
+10. Goal help (learning mode, `Goals.kt`): write what a function should do as a `// goal:` comment in
+   it, and a `test "..."` that calls it. Alt+Enter on the goal gives the next step a little at a time,
+   like the mistakes: the step in words, then the std names it uses, then the line. Without a test it
+   first shows how to write one. Behind the steps is a solution you don't see: the model writes it, the
+   plugin compiles it with your file and runs your tests, and while it doesn't compile or the tests fail
+   the model gets zig's errors with the real signatures from your Zig's std, the idea behind the error,
+   and the failing check, and writes it again (up to 6 times). A goal with no checked solution gets no
+   steps. When your lines go another way than the solution, it is worked out again from your code.
+   `ZIGDYM_GOALS=<model>` runs `GoalsTest.liveGoals`: a learner who types each step for every case in
+   `src/test/testData/goals`, then a hidden test the model never saw; qwen3:14b passes 8 of 10.
 
 ## Skills: teaching the model your own fixes
 
@@ -136,6 +152,8 @@ Code that still compiles but uses something std has deprecated:
 - Hints while typing appear for characters you type, not for text a completion inserts.
 - Learning mode explains about 35 ideas, compared with Ruby; other mistakes are marked with the
   compiler's message and get the usual fix.
+- Goal help is only as good as your tests: the solution passes them, which may not be all you meant.
+  Working one out can take minutes on a small graphics card.
 
 ## License
 

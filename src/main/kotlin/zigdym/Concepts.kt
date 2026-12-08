@@ -43,6 +43,65 @@ object Concepts {
         }
     }
 
+    /**
+     * The idea a model picks for [error] when no pattern found one: only an id from [concepts], or null for
+     * none. A wrong idea teaches something wrong, so the model is told to answer none when in doubt.
+     */
+    fun pick(error: ZigError, lines: List<String>, ollama: Ollama, concepts: List<Concept> = all): Concept? {
+        if (!canPick(error)) return null
+        val ideas = concepts.distinctBy { it.title }
+        val list = ideas.joinToString("\n") { "- ${it.id}: ${it.title}. ${it.explain.take(140)}" }
+        val messages = listOf(
+            mapOf("role" to "system", "content" to PICK_SYSTEM),
+            mapOf("role" to "user", "content" to "Compiler error:\n" + (listOf(error.message) + error.hints).joinToString("\n") +
+                "\n\nCode (the line with the error is marked >>):\n" + Suggester.excerpt(lines, error.line) + "\n\nIdeas:\n" + list),
+        )
+        val schema = mapOf(
+            "type" to "object",
+            "properties" to mapOf("idea" to mapOf("type" to "string", "enum" to ideas.map { it.id } + NONE)),
+            "required" to listOf("idea"),
+        )
+        val answer = ollama.chat(messages, schema, temperature = 0.0, maxTokens = 40)
+        val id = runCatching { com.google.gson.JsonParser.parseString(answer).asJsonObject["idea"].asString }.getOrNull()
+        val chosen = ideas.firstOrNull { it.id == id } ?: return null
+        return chosen.takeIf { fits(error, lines, it, ollama) }
+    }
+
+    /** A second, narrower question: would following [concept]'s explanation fix this exact mistake? */
+    private fun fits(error: ZigError, lines: List<String>, concept: Concept, ollama: Ollama): Boolean {
+        val messages = listOf(
+            mapOf("role" to "system", "content" to FITS_SYSTEM),
+            mapOf("role" to "user", "content" to "Compiler error:\n" + error.message +
+                "\n\nCode (the line with the error is marked >>):\n" + Suggester.excerpt(lines, error.line) +
+                "\n\nExplanation:\n" + concept.title + ". " + concept.explain),
+        )
+        val schema = mapOf("type" to "object", "properties" to mapOf("fits" to mapOf("type" to "boolean")), "required" to listOf("fits"))
+        val answer = ollama.chat(messages, schema, temperature = 0.0, maxTokens = 20)
+        return runCatching { com.google.gson.JsonParser.parseString(answer).asJsonObject["fits"].asBoolean }.getOrDefault(false)
+    }
+
+    /**
+     * An unused parameter is only a symptom: the code that should use it is elsewhere in the function, and
+     * the model tends to answer with the idea of unused names, which doesn't help there.
+     */
+    fun canPick(error: ZigError) = error.message != "unused function parameter"
+
+    private const val NONE = "none"
+    private val PICK_SYSTEM = """
+        You help someone who knows Ruby and is learning Zig. Given a Zig compile error and the code, pick the
+        one idea from the list that explains this exact mistake, so the learner can be taught it. Answer
+        "none" if no idea in the list explains it: an idea that doesn't fit teaches the learner something
+        wrong, so when in doubt, answer "none". Names the standard library renamed or removed (an error that
+        it has no member of that name) aren't in the list: answer "none" for those. Answer as JSON:
+        {"idea": "<id or none>"}.
+    """.trimIndent()
+    private val FITS_SYSTEM = """
+        Someone learning Zig made the mistake below. Would doing what the explanation says fix this exact
+        error on the marked line? Answer true only if the explanation is about this mistake and following it
+        fixes it; answer false if it is about something else, or only partly related. Answer as JSON:
+        {"fits": true or false}.
+    """.trimIndent()
+
     fun parse(text: String): List<Concept> =
         text.replace("\r\n", "\n").split(Regex("""^## """, RegexOption.MULTILINE)).drop(1).mapNotNull { section ->
             val id = section.substringBefore('\n').trim()

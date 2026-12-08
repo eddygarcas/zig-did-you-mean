@@ -1,0 +1,358 @@
+package zigdym
+
+import com.google.gson.JsonParser
+import com.intellij.codeInsight.hint.HintManager
+import com.intellij.codeInsight.intention.IntentionAction
+import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.progress.Task
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.text.StringUtil
+import com.intellij.psi.PsiFile
+import com.intellij.ui.BrowserHyperlinkListener
+import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The next step towards a goal: in words, the std names it uses, and the line that does it, which goes
+ * after line [after] of the file (the goal comment or a line of the learner's code).
+ */
+data class GoalStep(val done: Boolean, val step: String, val names: List<String>, val example: String, val after: Int = 0)
+
+/** A `// goal:` comment and the code written for it so far, in [function] (its text so far, and its [name]). */
+data class Goal(val line: Int, val text: String, val lastLine: Int, val code: String, val function: String, val name: String? = null)
+
+/** A named `test` block of the file, and its text. */
+data class GoalTest(val name: String, val text: String)
+
+/** A solution for a goal that compiles with the rest of the file: each line with what it does. */
+data class Plan(val lines: List<PlanLine>)
+data class PlanLine(val code: String, val explain: String)
+
+/**
+ * Line-by-line help from a `// goal:` comment: the learner writes what they want to do, and asks for the
+ * next step each time, never the whole code. The model writes a solution once, hidden; it is compiled with
+ * the learner's file, and the model fixes what doesn't compile. Each step is then the next line of that
+ * solution the learner hasn't written. If the learner writes something else, the solution is written again
+ * from their code.
+ */
+object Goals {
+    private val GOAL = Regex("""^\s*//\s*goal:\s*(.+?)\s*$""")
+    private val STD_NAME = Regex("""\bstd(?:\.[A-Za-z_][A-Za-z0-9_]*)+""")
+    private val FUNCTION = Regex("""^\s*(?:pub\s+)?fn\s""")
+    private val FUNCTION_NAME = Regex("""\bfn\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val TEST = Regex("""^\s*test\s+"((?:\\.|[^"\\])*)"\s*\{""")
+    private const val ATTEMPTS = 6
+    private const val MAX_ERRORS = 3
+    private val PARAM_STD_TYPE = Regex(""":\s*(?:\*|\?|const\s+)*std\.([\w.]+)""")
+    /** The latest solution for each goal, by the goal's text. */
+    private val plans = ConcurrentHashMap<String, Plan>()
+
+    /** The goals in a file. A goal's code is the lines after it, up to the next goal or the end of its block. */
+    fun find(lines: List<String>): List<Goal> = lines.indices.mapNotNull { i ->
+        val text = GOAL.find(lines[i])?.groupValues?.get(1) ?: return@mapNotNull null
+        val indent = lines[i].indexOfFirst { !it.isWhitespace() }
+        var last = i
+        for (j in i + 1 until lines.size) {
+            val line = lines[j]
+            if (GOAL.matches(line)) break
+            val lineIndent = line.indexOfFirst { !it.isWhitespace() }
+            if (line.isNotBlank() && lineIndent < indent) break // the block the goal is in has closed
+            last = j
+        }
+        while (last > i && lines[last].isBlank()) last--
+        val start = (i downTo 0).firstOrNull { FUNCTION.containsMatchIn(lines[it]) } ?: i
+        Goal(i + 1, text, last + 1, lines.subList(i + 1, last + 1).joinToString("\n").trimEnd(),
+            lines.subList(start, last + 1).joinToString("\n"), FUNCTION_NAME.find(lines[start])?.groupValues?.get(1))
+    }
+
+    /** The named tests in [lines] that call the goal's function: what the learner says it should do. */
+    fun tests(lines: List<String>, goal: Goal): List<GoalTest> {
+        val name = goal.name ?: return emptyList()
+        val call = Regex("""\b${Regex.escape(name)}\s*\(""")
+        return lines.indices.mapNotNull { i ->
+            val testName = TEST.find(lines[i])?.groupValues?.get(1) ?: return@mapNotNull null
+            val indent = lines[i].takeWhile(Char::isWhitespace)
+            val end = (i + 1 until lines.size).firstOrNull { lines[it].startsWith("$indent}") } ?: return@mapNotNull null
+            val text = lines.subList(i, end + 1).joinToString("\n")
+            GoalTest(testName, text).takeIf { call.containsMatchIn(text.substringAfter("{")) }
+        }
+    }
+
+    /** A test to start from, for the goal's function, as RSpec's `expect(...).to eq(...)` would be. */
+    fun testTemplate(goal: Goal): String {
+        val name = goal.name ?: "yourFunction"
+        val returns = goal.function.lineSequence().firstOrNull { FUNCTION.containsMatchIn(it) }?.substringAfterLast(')')?.substringBefore('{')?.trim().orEmpty()
+        val expect = if (returns.endsWith("u8") && "[]" in returns) "expectEqualStrings" else "expectEqual"
+        val call = if (returns.startsWith("!")) "try $name(...)" else "$name(...)"
+        return "test \"$name\" {\n    try std.testing.$expect(what_you_expect, $call);\n}"
+    }
+
+    /** The goal whose comment or code is on [line], if any. */
+    fun at(lines: List<String>, line: Int) = find(lines).lastOrNull { line in it.line..it.lastLine }
+
+    /** Who asks again for the same goal and code gets the same step. */
+    fun key(goal: Goal) = goal.text + "\n" + goal.code.lines().joinToString("\n") { it.trim() }
+
+    private fun same(a: String, b: String) = a.filterNot { it.isWhitespace() } == b.filterNot { it.isWhitespace() }
+
+    /**
+     * The next step of [plan] for the learner's code, or null if the learner wrote something the plan
+     * doesn't have. The learner's lines must be the plan's, in order, with lines of the plan missing.
+     */
+    fun step(goal: Goal, plan: Plan): GoalStep? {
+        val written = goal.code.lines().withIndex().filter { it.value.isNotBlank() && !it.value.trim().startsWith("//") }
+        var at = 0
+        var after = goal.line
+        for (line in plan.lines) {
+            if (at < written.size && same(written[at].value, line.code)) {
+                after = goal.line + 1 + written[at].index
+                at++
+                continue
+            }
+            if (at < written.size && plan.lines.none { same(it.code, written[at].value) }) return null
+            return GoalStep(false, line.explain, STD_NAME.findAll(line.code).map { it.value }.distinct().toList(), line.code, after)
+        }
+        if (at < written.size) return null
+        return GoalStep(true, "Your code has every line of a solution that passes your tests.", emptyList(), "", after)
+    }
+
+    /** The next step if the plan made for an earlier version of this code still fits. */
+    fun cached(goal: Goal, tests: List<GoalTest>): GoalStep? = plans[planKey(goal, tests)]?.let { step(goal, it) }
+
+    private fun planKey(goal: Goal, tests: List<GoalTest>) = goal.text + "\n" + tests.joinToString("\n") { it.text }
+
+    /**
+     * The next step: from the goal's plan if the learner's code still follows it, otherwise from a new plan
+     * written from the learner's code and compiled with [source] (the file's lines) by [zig].
+     */
+    fun next(goal: Goal, source: List<String>, ollama: Ollama, zig: ZigCompiler, version: String): GoalStep? {
+        val tests = tests(source, goal)
+        require(tests.isNotEmpty()) { "a goal needs a test first" }
+        cached(goal, tests)?.let { return it }
+        val plan = plan(goal, source, tests, ollama, zig, version) ?: return null
+        plans[planKey(goal, tests)] = plan
+        return step(goal, plan)
+    }
+
+    /** The file with the goal's code replaced by [code]. */
+    fun withCode(goal: Goal, source: List<String>, code: List<String>) =
+        source.subList(0, goal.line) + code + source.subList(goal.lastLine, source.size)
+
+    /**
+     * A plan that compiles with the file and passes the learner's tests. The model writes it; each time it
+     * doesn't compile, the model gets zig's errors with what this Zig's std really has (the signatures of the
+     * names it got wrong), and each time the tests fail, their output; it then writes the plan again.
+     * The model fixes its own plan rather than a line fixer, which keeps what the plan meant to do.
+     */
+    private fun plan(goal: Goal, source: List<String>, tests: List<GoalTest>, ollama: Ollama, zig: ZigCompiler, version: String): Plan? {
+        val messages = mutableListOf(
+            mapOf("role" to "system", "content" to SYSTEM.replace("VERSION", version) + (zig.stdApi?.let { "\n\n" + stdNames(it) } ?: "")),
+            mapOf("role" to "user", "content" to "Goal: ${goal.text}\n\nThe function so far (the goal is the `// goal:` comment):\n${goal.function}" +
+                "\n\nThe learner's tests, which the code must pass:\n" + tests.joinToString("\n\n") { it.text }),
+        )
+        // Errors the file has anyway, outside this function: a plan may leave those, and nothing else.
+        val functionStart = goal.lastLine - goal.function.split("\n").size + 1
+        val existing = zig.check(source.joinToString("\n")).errors
+            .filter { it.line < functionStart || it.line > goal.lastLine }.map { it.message }.toSet()
+        val paramTypes = PARAM_STD_TYPE.findAll(source.getOrNull(functionStart - 1).orEmpty()).map { it.groupValues[1] }.toList()
+        val base = source[goal.line - 1].takeWhile(Char::isWhitespace)
+        repeat(ATTEMPTS) { attempt ->
+            val answer = ollama.chat(messages, SCHEMA, temperature = if (attempt == 0) 0.0 else 0.3, maxTokens = 1200)
+            val plan = parse(answer)?.let { indented(it, base) } ?: return null
+            messages += mapOf("role" to "assistant", "content" to answer)
+            val file = withCode(goal, source, plan.lines.map { it.code })
+            // Anything new counts, also an error zig reports inside std for a call in the plan.
+            val errors = zig.check(file.joinToString("\n")).errors.filter { it.message !in existing }
+            log?.invoke("attempt ${attempt + 1}:\n" + plan.lines.joinToString("\n") { it.code } +
+                "\n" + errors.joinToString("\n") { e -> "!! ${e.line}: ${e.message}" })
+            if (errors.isEmpty()) {
+                // It compiles: does it do what the learner's tests say?
+                val run = zig.runTests(file.joinToString("\n"), tests.map { it.name })
+                log?.invoke("tests: " + if (run.passed) "pass" else run.failures)
+                if (run.passed) return plan
+                messages += mapOf("role" to "user", "content" to "That compiles, but the learner's tests fail:\n" + run.failures +
+                    "\nWork out by hand what the goal asks for each test input, find the line that gets it wrong, then give all the lines again, fixed.")
+                return@repeat
+            }
+            val told = mutableSetOf<String>()
+            val feedback = errors.take(MAX_ERRORS).joinToString("\n\n") { e ->
+                val line = file.getOrNull(e.line - 1)?.trim().orEmpty()
+                val facts = runCatching { zig.stdApi?.facts(e.message, line, e.hints, paramTypes) }.getOrNull()
+                    ?.takeIf(told::add)?.let { "\nWhat this Zig's standard library has:\n$it" } ?: ""
+                // The language rule behind it, as the learner would be taught it.
+                val idea = Concepts.find(e, file)?.let { "\nWhy: ${it.explain}" } ?: ""
+                "line \"$line\": ${e.message}$idea$facts"
+            }
+            log?.invoke("feedback:\n$feedback")
+            messages += mapOf("role" to "user", "content" to "That doesn't compile:\n$feedback\n" +
+                "Use only names and signatures shown here or in the list of functions. Give all the lines again, fixed.")
+        }
+        return null // a plan that isn't checked isn't taught
+    }
+
+    /**
+     * The functions std has now, for the parts a beginner's goal mostly needs, read from this Zig's std:
+     * the model's memory of std is of older versions.
+     */
+    /**
+     * [plan] indented from [base] by its braces, whatever indentation the model gave it: the goal's code
+     * is found by its indentation, so a line the learner types at the model's column 0 would be outside it.
+     */
+    fun indented(plan: Plan, base: String): Plan {
+        var depth = 0
+        return Plan(plan.lines.map { line ->
+            val code = line.code.trim()
+            val bare = code.replace(Regex(""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//.*"""), "")
+            val opens = bare.count { it == '{' }
+            val closes = bare.count { it == '}' }
+            if (bare.startsWith("}")) depth = maxOf(0, depth - 1)
+            val indent = base + "    ".repeat(depth)
+            depth = maxOf(0, depth + opens - closes + if (bare.startsWith("}")) 1 else 0)
+            line.copy(code = indent + code)
+        })
+    }
+
+    internal fun stdNames(std: StdApi): String = STD_OWNERS.mapNotNull { owner ->
+        val names = std.currentMembers(owner)?.first?.filter { it.second.trimStart().let { s -> s.startsWith("pub fn") || s.startsWith("fn") } }
+            ?.map { it.first }?.distinct()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        "std.$owner: " + names.joinToString(", ")
+    }.joinToString("\n", prefix = "The functions this Zig's standard library has (use these names, not older ones):\n")
+
+    private val STD_OWNERS = listOf("mem", "ascii", "fmt", "mem.Allocator")
+
+    private fun parse(answer: String): Plan? = runCatching {
+        val lines = JsonParser.parseString(answer).asJsonObject["lines"].asJsonArray.map {
+            val o = it.asJsonObject
+            // A line is one line: a newline in it is the model's '\n' decoded by JSON.
+            PlanLine(o["code"].asString.trimEnd().replace("\n", "\\n"), o["explain"].asString.trim())
+        }.filter { it.code.isNotBlank() }
+        Plan(lines).takeIf { lines.isNotEmpty() }
+    }.getOrNull()
+
+    private val versions = ConcurrentHashMap<String, String>()
+
+    /** `zig version`, once per zig. */
+    fun version(zig: String): String = versions.computeIfAbsent(zig) { runCatching { ZigCompiler(it).version() }.getOrDefault("") }
+
+    @org.jetbrains.annotations.TestOnly
+    fun forget() = plans.clear()
+
+    /** For the live test: each attempt at a plan, with its errors. */
+    @Volatile var log: ((String) -> Unit)? = null
+
+    private val SCHEMA = mapOf(
+        "type" to "object",
+        "properties" to mapOf(
+            "lines" to mapOf("type" to "array", "items" to mapOf(
+                "type" to "object",
+                "properties" to mapOf("code" to mapOf("type" to "string"), "explain" to mapOf("type" to "string")),
+                "required" to listOf("code", "explain"),
+            )),
+        ),
+        "required" to listOf("lines"),
+    )
+
+    private val SYSTEM = """
+        Someone who knows Ruby is learning Zig VERSION. They wrote a goal as a `// goal:` comment in a function,
+        and tests that say what the function should do, and will type the code for it themselves, one line at a
+        time; you write the solution they will be guided through, which must pass their tests. Write every line that goes under the `// goal:` comment, through the last line of the
+        function before its closing brace: keep the lines they already wrote, unchanged and in order, and add
+        what is missing. Use Zig VERSION's standard library as it is now, not older versions. Don't declare a
+        name the function or file already has.
+        For each line give "code": the line, indented as in the function; and "explain": what the line does,
+        in one plain sentence without code, saying how Ruby would do it when that helps.
+        Answer as JSON: {"lines": [{"code": "...", "explain": "..."}]}.
+    """.trimIndent()
+}
+
+/**
+ * Alt+Enter on a goal or its code: the next step, a little at a time like the mistakes: the step in words,
+ * then the std names it uses, then the line. The learner types it; the next Alt+Enter asks about the code
+ * as it is then, as the step's key is the goal and its code.
+ */
+class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, private val zig: String, private val file: java.io.File?) : IntentionAction {
+    private val key = "goal\n" + Goals.key(goal)
+    private val level get() = Learning.level(key)
+
+    override fun getText(): String {
+        if (tests.isEmpty()) return "Goal: what should it do? Write a test first"
+        val step = Goals.cached(goal, tests)
+        return when {
+            step == null || step.done || level == 0 -> "Goal: what's my next step?"
+            level == 1 && step.names.isNotEmpty() -> "Goal: which part of std does it use?"
+            else -> "Goal: show me the line"
+        }
+    }
+
+    override fun getFamilyName() = "Zig: goal"
+    override fun startInWriteAction() = false
+    override fun isAvailable(project: Project, editor: Editor?, file: PsiFile?) = editor != null
+    override fun generatePreview(project: Project, editor: Editor, file: PsiFile): IntentionPreviewInfo = IntentionPreviewInfo.EMPTY
+
+    override fun invoke(project: Project, editor: Editor?, file: PsiFile?) {
+        editor ?: return
+        if (tests.isEmpty()) return show(editor, testFirst())
+        val step = Goals.cached(goal, tests)
+        when {
+            step == null -> ask(project, editor, editor.document.text.split("\n"))
+            step.done || level == 0 -> show(editor, first(step))
+            level == 1 && step.names.isNotEmpty() -> {
+                Learning.advance(key)
+                show(editor, names(step))
+            }
+            else -> {
+                Learning.setLevel(key, 2)
+                show(editor, line(step))
+            }
+        }
+    }
+
+    /** The model takes seconds: it runs in the background, and the popup opens when it has answered. */
+    private fun ask(project: Project, editor: Editor, source: List<String>) {
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Thinking about the next step", true) {
+            private var result: GoalStep? = null
+            private var failure: String? = null
+
+            override fun run(indicator: ProgressIndicator) {
+                val compiler = ZigCompiler(zig, file)
+                result = runCatching { Goals.next(goal, source, DidYouMeanSettings.get().ollama(), compiler, Goals.version(zig)) }
+                    .onFailure { failure = it.message ?: it.javaClass.simpleName }.getOrNull()
+            }
+
+            override fun onFinished() {
+                if (editor.isDisposed) return
+                val result = result
+                show(editor, if (result != null) first(result) else "The model didn't answer" + (failure?.let { ": ${Learning.html(it)}" } ?: "."))
+            }
+        })
+    }
+
+    /** Before any step: what the function should do, as a test, which is also what each step is checked against. */
+    private fun testFirst(): String =
+        "First say what <code>${Learning.html(goal.name ?: "the function")}</code> should do, with an example or two: a test, " +
+            "like RSpec's <code>expect(...).to eq(...)</code>. Put it below the function:" +
+            "<pre>${StringUtil.escapeXmlEntities(Goals.testTemplate(goal))}</pre>" +
+            "<small>Then <code>zig test</code> your file to see it fail, and Alt+Enter here for the first step. " +
+            "The steps I give are checked against your tests.</small>"
+
+    private fun first(step: GoalStep): String {
+        if (step.done) return "<b>Done.</b> ${Learning.html(step.step)}<br><br><small>Run <code>zig test</code> to see them pass.</small>"
+        Learning.setLevel(key, 1)
+        val next = if (step.names.isNotEmpty()) "which part of std it uses" else "the line"
+        return "${Learning.html(step.step)}<br><br><small>Alt+Enter again: $next</small>"
+    }
+
+    private fun names(step: GoalStep) =
+        "You'll need " + step.names.joinToString(", ") { "<code>${Learning.html(it)}</code>" } + ".<br><br><small>Alt+Enter again: the line</small>"
+
+    private fun line(step: GoalStep): String =
+        if (step.example.isBlank()) "I couldn't find a line for this that I'm sure exists in this Zig's standard library."
+        else "After line ${step.after}:<pre>${StringUtil.escapeXmlEntities(step.example.trim())}</pre>" +
+            "<small>Type it yourself (or your own version), then Alt+Enter for the next step.</small>"
+
+    private fun show(editor: Editor, html: String) =
+        HintManager.getInstance().showInformationHint(editor, html, BrowserHyperlinkListener.INSTANCE)
+}

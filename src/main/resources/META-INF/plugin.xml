@@ -29,6 +29,16 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.15.0</p>
+        <ul>
+            <li>Learning mode: when no pattern explains a mistake, the model picks one of the ideas, and checks
+                that it fits before it is taught. The explanation says when the model chose the idea.</li>
+            <li>Goal help: write a <code>// goal:</code> comment in a function and a test that calls it, and
+                Alt+Enter guides you to the code one step at a time. The steps come from a solution that
+                compiles with your file and passes your tests; without a test, it first shows how to write one.</li>
+            <li>New ideas: conditions go in parentheses (<code>if x &gt; 0 {</code>), and a value whose method
+                changes it (an iterator's <code>next()</code>) must be <code>var</code>.</li>
+        </ul>
         <p>0.14.0</p>
         <ul>
             <li>Learning mode's help fades as you learn: once you have fixed a kind of mistake on your own,

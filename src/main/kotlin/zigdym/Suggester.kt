@@ -18,6 +18,8 @@ data class Finding(
     val error: String? = null,
     val concept: Concept? = null,
     val docs: String? = null,
+    /** The model picked [concept], as no pattern did: the learner is told, as it may not fit. */
+    val pickedByModel: Boolean = false,
 )
 
 /**

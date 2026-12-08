@@ -21,6 +21,9 @@ class DidYouMeanTest : BasePlatformTestCase() {
     private lateinit var ollama: HttpServer
     private val requests = AtomicInteger()
     private var replies = listOf<String>()
+    /** The idea the fake model picks for a mistake no pattern explains, and whether it then says it fits. */
+    private var pick = "none"
+    private var fits = false
     /** What the model answers when asked to review a function. */
     private var review = """{"changes": []}"""
     private val reviews = AtomicInteger()
@@ -40,7 +43,11 @@ class DidYouMeanTest : BasePlatformTestCase() {
         ollama.createContext("/api/chat") { exchange ->
             val request = Gson().fromJson(exchange.requestBody.reader().readText(), Map::class.java)
             bodies += "chat" to request
-            val content = if ("You review" in request["messages"].toString()) {
+            val content = if ("pick the\none idea" in request["messages"].toString()) {
+                Gson().toJson(mapOf("idea" to pick))
+            } else if ("Would doing what the explanation says" in request["messages"].toString()) {
+                Gson().toJson(mapOf("fits" to fits))
+            } else if ("You review" in request["messages"].toString()) {
                 reviews.incrementAndGet()
                 review
             } else if ("Return the whole function" in request["messages"].toString()) {
@@ -233,6 +240,37 @@ class DidYouMeanTest : BasePlatformTestCase() {
         myFixture.launchAction(myFixture.findSingleIntention("Did you mean: return items.len;"))
         highlightAndWait()
         assertEquals(0, LearningProgress.get().fixedAlone("slice-len"))
+    }
+
+    /** No pattern knows C's NULL: the model picks the idea, and the learner is told the model chose it. */
+    fun testLearningModeAsksTheModelForAnIdeaNoPatternFound() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("    return null;")
+        pick = "nil"
+        fits = true
+        val source = "pub fn find() ?u32 {\n    return NULL;\n}\n"
+        highlightAndWait(source)
+        val mark = myFixture.doHighlighting().single { it.description?.startsWith("use of undeclared identifier 'NULL'") == true }
+        assertTrue(mark.description!!.endsWith("Alt+Enter: a hint"))
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("NULL"))
+        myFixture.launchAction(myFixture.findSingleIntention("Give me a hint"))
+        val step = myFixture.findSingleIntention("Explain the idea behind this")
+        assertTrue(Learning.explanation(Concepts.all.single { it.id == "nil" }, null, true, pickedByModel = true).contains("The model chose this idea"))
+        myFixture.launchAction(step)
+    }
+
+    /** The model picked an idea but then said it doesn't fit: only the compiler's message, no lesson. */
+    fun testAnIdeaTheModelDoubtsIsNotTaught() {
+        DidYouMeanSettings.get().state.learningMode = true
+        replies = listOf("    return null;")
+        pick = "nil"
+        fits = false
+        val source = "pub fn find() ?u32 {\n    return NULL;\n}\n"
+        highlightAndWait(source)
+        val mark = myFixture.doHighlighting().single { it.description?.startsWith("use of undeclared identifier 'NULL'") == true }
+        assertFalse(mark.description!!.contains("Alt+Enter"))
+        myFixture.editor.caretModel.moveToOffset(source.indexOf("NULL"))
+        assertTrue(myFixture.availableIntentions.none { it.text == "Give me a hint" })
     }
 
     private fun highlightAndWait(source: String, name: String = "main.zig") {

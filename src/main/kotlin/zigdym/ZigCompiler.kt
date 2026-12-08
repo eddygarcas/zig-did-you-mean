@@ -17,6 +17,11 @@ enum class Stage { PARSE, AST, TYPES, OUTDATED, CLEAN }
 
 data class CheckResult(val stage: Stage, val errors: List<ZigError>)
 
+data class TestRun(val passed: Boolean, val failures: String)
+
+private val ALL_PASSED = Regex("""All (\d+) tests passed""")
+private val FAILURE_LINE = listOf("...FAIL", "...expected", "expected ", "error:", "panic:", "leaked", "FAIL (")
+
 /**
  * [file] is where the checked source lives on disk, if anywhere; its own content there is ignored.
  * With [outdated], code that compiles is also checked for deprecated std declarations.
@@ -166,6 +171,41 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
             return "" // std kept needing repairs: report nothing rather than something wrong
         } catch (_: IOException) {
             return "" // e.g. Windows without permission to create symlinks: syntax checks still work
+        } finally {
+            deleteWithoutFollowingLinks(temp)
+        }
+    }
+
+    /**
+     * Runs the tests named [names] of [source] (this file's text, maybe not saved), with the project's other
+     * files beside it. Passed only if at least one test ran and all passed; otherwise what zig printed
+     * about the failures. A test that doesn't finish in time fails.
+     */
+    fun runTests(source: String, names: List<String>): TestRun {
+        val root = file?.let { f -> generateSequence(f.parentFile) { it.parentFile }.firstOrNull { File(it, "build.zig").exists() } ?: f.parentFile }
+        val path = if (root == null) "check.zig" else file.relativeTo(root).invariantSeparatorsPath
+        val temp = Files.createTempDirectory("zigdym")
+        try {
+            val target = temp.resolve("p/$path")
+            Files.createDirectories(target.parent)
+            if (root != null) mirror(root.toPath(), temp.resolve("p"), path.split("/"))
+            Files.writeString(target, source)
+            val cache = File(System.getProperty("java.io.tmpdir"), "zigdym-test-cache").path // std's test runner, built once
+            val output = run("", "test", target.toString(), "--cache-dir", cache, *names.flatMap { listOf("--test-filter", it) }.toTypedArray())
+            val passed = ALL_PASSED.find(output)?.groupValues?.get(1)?.toInt()?.let { it > 0 } ?: false
+            // What failed, and where in this file: zig's trace shows the failing line of the test.
+            val lines = output.lines()
+            val failures = lines.mapIndexedNotNull { i, line ->
+                when {
+                    line.startsWith("error: the following test command") -> null
+                    FAILURE_LINE.any { it in line } -> line.trim()
+                    target.toString() in line && " in " in line -> lines.getOrNull(i + 1)?.trim()?.let { "at: $it" }
+                    else -> null
+                }
+            }.distinct().take(12).joinToString("\n")
+            return TestRun(passed, if (passed) "" else failures.ifBlank { "The tests didn't finish (an endless loop?)." })
+        } catch (_: IOException) {
+            return TestRun(false, "The tests couldn't be run.")
         } finally {
             deleteWithoutFollowingLinks(temp)
         }

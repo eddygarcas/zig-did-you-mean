@@ -32,6 +32,7 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
 
     override fun apply(file: PsiFile, findings: List<Finding>, holder: AnnotationHolder) {
         val document = file.viewProvider.document ?: return
+        if (DidYouMeanSettings.get().state.learningMode) goals(file, document, holder)
         for (f in findings) {
             val range = document.lineRange(f.line, f.text) ?: continue
             val indent = f.text.length - f.text.trimStart().length
@@ -41,7 +42,7 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
                 val annotation = holder.newAnnotation(HighlightSeverity.ERROR, message)
                     .range(TextRange(range.startOffset + indent, range.endOffset))
                 when {
-                    f.concept != null -> annotation.withFix(LearnStep(f.concept, s, f.docs, f.text))
+                    f.concept != null -> annotation.withFix(LearnStep(f.concept, s, f.docs, f.text, f.pickedByModel))
                     s != null -> annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement, title(s)))
                 }
                 if (s != null) annotation.withFix(RejectSuggestion(s))
@@ -56,6 +57,19 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
             if (s != null) annotation.withFix(ApplySuggestion(s.line, s.original, s.replacement, title(s))).withFix(RejectSuggestion(s))
             annotation.create()
         }
+    }
+}
+
+/** In learning mode, each `// goal:` comment and its code offer the next step towards it. */
+private fun goals(file: PsiFile, document: Document, holder: AnnotationHolder) {
+    val zig = DidYouMeanSettings.get().findZig() ?: return
+    val onDisk = file.virtualFile?.path?.let(::File)?.takeIf { it.isFile }
+    val lines = document.text.split("\n")
+    for (goal in Goals.find(lines)) {
+        val start = document.getLineStartOffset(goal.line - 1)
+        val end = document.getLineEndOffset(goal.lastLine - 1)
+        holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(TextRange(start, end))
+            .withFix(GoalHelp(goal, Goals.tests(lines, goal), zig, onDisk)).create()
     }
 }
 

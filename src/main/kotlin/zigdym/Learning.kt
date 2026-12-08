@@ -112,14 +112,15 @@ object Learning {
 
     fun hint(concept: Concept) = "<b>Hint</b><br>${html(concept.hint)}<br><br><small>Alt+Enter again: the idea behind it</small>"
 
-    fun explanation(concept: Concept, docs: String?, hasFix: Boolean): String {
+    fun explanation(concept: Concept, docs: String?, hasFix: Boolean, pickedByModel: Boolean = false): String {
         val link = if (docs != null && concept.docs != null) {
             val anchor = concept.docs
             "<br><br><a href=\"$docs#$anchor\">Zig language reference: ${html(anchor.replace('-', ' '))}</a>"
         } else ""
         val next = if (hasFix) "the fix" else "an example"
+        val picked = if (pickedByModel) "<br><br><small>The model chose this idea for this mistake, so it may not fit exactly.</small>" else ""
         return "<b>${html(concept.title)}</b><br>${html(concept.explain)}<br><br><i>${html(concept.ruby)}</i>$link" +
-            "<br><br><small>Alt+Enter again: $next</small>"
+            "$picked<br><br><small>Alt+Enter again: $next</small>"
     }
 
     fun example(concept: Concept) = "<b>Example</b><pre>${StringUtil.escapeXmlEntities(concept.example)}</pre>"
@@ -135,6 +136,7 @@ class LearnStep(
     private val suggestion: Suggestion?,
     private val docs: String?,
     lineText: String,
+    private val pickedByModel: Boolean = false,
 ) : IntentionAction {
     private val key = concept.id + "\n" + lineText.trim()
     private val level get() = Learning.level(key)
@@ -172,7 +174,7 @@ class LearnStep(
         Learning.advance(key)
         when {
             step == 0 -> show(editor, Learning.hint(concept))
-            step == 1 -> show(editor, Learning.explanation(concept, docs, fix != null))
+            step == 1 -> show(editor, Learning.explanation(concept, docs, fix != null, pickedByModel))
             fix != null -> {
                 if (file == null || !FileModificationService.getInstance().prepareFileForWrite(file)) return
                 Learning.appliedFix(concept.id)

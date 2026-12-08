@@ -171,6 +171,24 @@ pub fn safeDiv(a: i32, b: i32) i32 {
     return 0;
 }
 
+## condition-parens
+error: expected '\(', found
+code: (?m)^\s*(?:\}\s*else\s+)?(?:if|while)\s+[^(\s]
+title: Conditions go in parentheses
+ruby: In Ruby, `if x > 0` and `while i < n` need no parentheses.
+hint: Zig always wants something around the condition of `if` and `while`. What is it?
+explain: Write `if (x > 0) {` and `while (i < n) {`: the condition always goes in parentheses, and the braces stay.
+docs: if
+example:
+pub fn countdown(n: u32) u32 {
+    var i = n;
+    var steps: u32 = 0;
+    while (i > 0) : (i -= 1) {
+        if (i % 2 == 0) steps += 1;
+    }
+    return steps;
+}
+
 ## for-in
 code: \bfor\s+\w+\s+in\b
 title: `for` loops over a slice and captures each item
@@ -403,6 +421,21 @@ pub fn countdown(n: u32) u32 {
     var steps: u32 = 0;
     while (left > 0) : (left -= 1) steps += 1;
     return steps;
+}
+
+## mutable-value
+error: expected type '\*[^']*', found '\*const
+title: A value whose method changes it must be `var`
+ruby: In Ruby, any object can change itself: `parts.next`, `list << x`.
+hint: This method changes the value it is called on. Can a `const` value be changed?
+explain: Methods like an iterator's `next()` or a list's `append()` take `self: *Self`: they change the value. Declare it with `var`, as in `var parts = std.mem.splitScalar(u8, text, ',');`, so the method gets a pointer it can change through.
+docs: Variables
+example:
+pub fn countParts(text: []const u8) usize {
+    var parts = std.mem.splitScalar(u8, text, ',');
+    var n: usize = 0;
+    while (parts.next()) |_| n += 1;
+    return n;
 }
 
 ## var-type

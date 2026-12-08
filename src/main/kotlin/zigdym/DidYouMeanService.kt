@@ -53,6 +53,13 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         },
     )
     private val reviewJobs = ConcurrentHashMap<VirtualFile, Request>()
+    /** Ideas the model picked for mistakes no pattern explains; empty = none fits. */
+    private val picks: MutableMap<String, Optional<Concept>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Optional<Concept>>() {
+            override fun removeEldestEntry(eldest: Map.Entry<String, Optional<Concept>>) = size > 500
+        },
+    )
+    private val pickJobs = ConcurrentHashMap<VirtualFile, Request>()
     /** Per file, in learning mode: how far zig got last time, and how many mistakes of each idea it had. */
     private val mistakes = ConcurrentHashMap<VirtualFile, Pair<Stage, Map<String, Int>>>()
 
@@ -96,16 +103,50 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
             else null
             if (learning) {
                 // Every error is marked, at once: a learner needs to see that something is wrong before any fix.
+                val matched = Concepts.find(error, lines)
+                val picked = if (matched == null) picks[key(lines, error)]?.orElse(null) else null
                 return@mapNotNull Finding(error.line, lines[error.line - 1], null, false, suggestion,
-                    error.message, Concepts.find(error, lines), zig.langref)
+                    error.message, matched ?: picked, zig.langref, pickedByModel = picked != null)
             }
             if (suggestion == null && !outdated) return@mapNotNull null
             Finding(error.line, lines[error.line - 1], if (outdated) "Outdated: ${error.message}" else null, outdated, suggestion)
         }
         trackFixes(file, check.stage, if (learning) findings else emptyList())
+        if (learning) pickIdeas(file, source, lines, errors.filter { Concepts.canPick(it) && Concepts.find(it, lines) == null })
         val current = findings + idioms(file, source, zig, check, findings.map { it.line }.toSet())
         // One mark per line: a compile error first, then a rule, then the review.
         return (current + reviews(file, source, zig, check, current.map { it.line }.toSet())).distinctBy { it.line }
+    }
+
+    /**
+     * In learning mode, the model picks an idea for mistakes no pattern explains, in the background
+     * like the fixes; the file is highlighted again once it has.
+     */
+    private fun pickIdeas(file: VirtualFile, source: String, lines: List<String>, unexplained: List<ZigError>) {
+        val missing = unexplained.filterNot { picks.containsKey(key(lines, it)) }
+        val running = pickJobs[file]
+        if (running != null && running.job.isActive && running.source == source) return
+        running?.job?.cancel()
+        if (missing.isEmpty()) {
+            pickJobs.remove(file)
+            return
+        }
+        pickJobs[file] = Request(source, scope.launch(Dispatchers.IO) {
+            delay(TYPING_PAUSE_MS)
+            val ollama = DidYouMeanSettings.get().ollama()
+            for (error in missing) {
+                val concept = try {
+                    runInterruptible { Concepts.pick(error, lines, ollama) }
+                } catch (e: java.util.concurrent.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    warnOnce(e.message ?: e.javaClass.simpleName)
+                    return@launch
+                }
+                picks[key(lines, error)] = Optional.ofNullable(concept)
+                if (concept != null) rehighlight(file)
+            }
+        })
     }
 
     /** In learning mode, which mistakes went away since the last check: those the learner fixed on their own count. */
@@ -305,7 +346,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
     }
 
     @TestOnly
-    fun isBusy(file: VirtualFile) = listOf(jobs, idiomJobs, reviewJobs).any { it[file]?.job?.isActive == true }
+    fun isBusy(file: VirtualFile) = listOf(jobs, idiomJobs, reviewJobs, pickJobs).any { it[file]?.job?.isActive == true }
 
     @TestOnly
     fun isBuildingOutdatedStd() = BUILDING.isNotEmpty()
@@ -317,6 +358,7 @@ class DidYouMeanService(private val project: Project, private val scope: Corouti
         reviews.clear()
         baselines.clear()
         mistakes.clear()
+        picks.clear()
         lastLoad = 0
     }
 

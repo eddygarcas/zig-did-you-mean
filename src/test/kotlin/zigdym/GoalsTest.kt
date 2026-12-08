@@ -1,0 +1,194 @@
+package zigdym
+
+import org.junit.Assert.assertEquals
+import org.junit.Assume
+import org.junit.Test
+import java.io.File
+
+class GoalsTest {
+    private val source = """
+        pub fn f(text: []const u8) usize {
+            // goal: count the lines
+            var n: usize = 0;
+            for (text) |c| {
+                if (c == '\n') n += 1;
+            }
+
+            // goal: done
+            return n;
+        }
+    """.trimIndent().lines()
+
+    @Test
+    fun aGoalsCodeRunsToTheNextGoalOrTheEndOfItsBlock() {
+        val (first, second) = Goals.find(source)
+        assertEquals("count the lines", first.text)
+        assertEquals(2, first.line)
+        assertEquals(6, first.lastLine)
+        assertEquals("done", second.text)
+        assertEquals(9, second.lastLine)
+        assertEquals(source.subList(0, 6).joinToString("\n"), first.function)
+        assertEquals(first, Goals.at(source, 4))
+        assertEquals(null, Goals.at(source, 1))
+    }
+
+    @Test
+    fun theStepsKeyIgnoresIndentation() {
+        val goal = Goals.find(source).first()
+        assertEquals(Goals.key(goal), Goals.key(goal.copy(code = goal.code.lines().joinToString("\n") { "  " + it.trim() })))
+    }
+
+    @Test
+    fun theNextStepIsThePlansFirstLineNotWritten() {
+        val goal = Goals.find(source).first()
+        val plan = Plan(listOf(
+            PlanLine("    var n: usize = 0;", "a counter"),
+            PlanLine("    for (text) |c| {", "each byte"),
+            PlanLine("        if (c == '\\n') n += 1;", "count newlines"),
+            PlanLine("    }", "end"),
+            PlanLine("    if (text.len > 0 and text[text.len - 1] != '\\n') n += 1;", "a last line"),
+        ))
+        val step = Goals.step(goal, plan)!!
+        assertEquals("a last line", step.step)
+        assertEquals(6, step.after)
+        // Something the plan doesn't have: a new plan is needed.
+        assertEquals(null, Goals.step(goal.copy(code = "    var count: u32 = 0;"), plan))
+        // Every line written: done.
+        val all = goal.copy(code = plan.lines.joinToString("\n") { it.code })
+        assertEquals(true, Goals.step(all, plan)!!.done)
+    }
+
+    @Test
+    fun aPlanIsIndentedByItsBraces() {
+        val flat = Plan(listOf("var total: i64 = 0;", "for (xs) |x| {", "total += x;", "if (x == '{') {", "n += 1;", "}", "}", "} else {", "return total;")
+            .map { PlanLine(it, "") })
+        assertEquals(listOf("    var total: i64 = 0;", "    for (xs) |x| {", "        total += x;", "        if (x == '{') {",
+            "            n += 1;", "        }", "    }", "    } else {", "        return total;"),
+            Goals.indented(flat, "    ").lines.map { it.code })
+    }
+
+    @Test
+    fun aGoalsTestsAreTheNamedTestsThatCallItsFunction() {
+        val file = """
+            const std = @import("std");
+            pub fn countLines(text: []const u8) usize {
+                // goal: count the lines
+            }
+            pub fn other() void {}
+            test "countLines" {
+                try std.testing.expectEqual(2, countLines("a\nb"));
+            }
+            test "other" {
+                other();
+            }
+        """.trimIndent().lines()
+        val goal = Goals.find(file).single()
+        assertEquals("countLines", goal.name)
+        val tests = Goals.tests(file, goal)
+        assertEquals(listOf("countLines"), tests.map { it.name })
+        assertEquals(3, tests.single().text.lines().size)
+        assertEquals("test \"countLines\" {\n    try std.testing.expectEqual(what_you_expect, countLines(...));\n}", Goals.testTemplate(goal))
+    }
+
+    @Test
+    fun testsRunAndTheirFailuresAreReported() {
+        val zig = ZigCompiler("zig")
+        val source = "const std = @import(\"std\");\nfn f(x: u32) u32 { return x + 1; }\n" +
+            "test \"f adds\" { try std.testing.expectEqual(2, f(1)); }\ntest \"f wrong\" { try std.testing.expectEqual(5, f(1)); }\n"
+        assertEquals(true, zig.runTests(source, listOf("f adds")).passed)
+        val failed = zig.runTests(source, listOf("f wrong"))
+        assertEquals(false, failed.passed)
+        org.junit.Assert.assertTrue(failed.failures, "expected 5, found 2" in failed.failures)
+        // Which check failed, so the model knows the input that went wrong.
+        org.junit.Assert.assertTrue(failed.failures, "at: test \"f wrong\" { try std.testing.expectEqual(5, f(1)); }" in failed.failures)
+        org.junit.Assert.assertFalse(failed.failures, "the following test command" in failed.failures)
+        assertEquals("no test ran", false, zig.runTests(source, listOf("nothing")).passed)
+    }
+
+    /** The std names in the plan prompt: current ones only, and few enough for a small context. */
+    @Test
+    fun thePlanPromptListsStdsCurrentFunctions() {
+        val names = Goals.stdNames(ZigCompiler("zig").stdApi!!)
+        File("build/std-names.txt").writeText(names)
+        org.junit.Assert.assertTrue(names, "splitScalar" in names && "allocUpperString" in names && "dupe" in names)
+        org.junit.Assert.assertFalse("deprecated split is not offered", Regex("""\bsplit\b""").containsMatchIn(names))
+        org.junit.Assert.assertTrue("${names.length} characters", names.length < 6000)
+    }
+
+    /** What a plan that doesn't compile is told: the real names near the one it got wrong. */
+    @Test
+    fun aWrongStdNameIsAnsweredWithTheRealSignatures() {
+        val std = ZigCompiler("zig").stdApi!!
+        val split = std.facts("root source file struct 'mem' has no member named 'split'", "var parts = std.mem.split(u8, text, \",\");")!!
+        org.junit.Assert.assertTrue(split, "pub fn splitScalar(" in split)
+        // The allocator the function receives is where alloc and dupe are.
+        val alloc = std.facts("root source file struct 'mem' has no member named 'allocate'", "const out = try std.mem.allocate(u8, n);",
+            paramTypes = listOf("mem.Allocator"))!!
+        org.junit.Assert.assertTrue(alloc, "pub fn alloc(" in alloc)
+        val dupe = std.facts("root source file struct 'mem' has no member named 'dupe'", "const out = try std.mem.dupe(u8, text);",
+            paramTypes = listOf("mem.Allocator"))!!
+        org.junit.Assert.assertTrue(dupe, "pub fn dupe(" in dupe)
+    }
+
+    /**
+     * ZIGDYM_GOALS=<model>: a learner who types each step's line where it goes, from an empty function to
+     * "done", for every case in testData/goals; then the case's test must pass. Written to build/live-goals.txt.
+     */
+    @Test
+    fun liveGoals() {
+        val model = System.getenv("ZIGDYM_GOALS")
+        Assume.assumeTrue(model != null)
+        val ollama = Ollama(System.getenv("ZIGDYM_OLLAMA") ?: "http://localhost:11434", model!!)
+        val zig = ZigCompiler("zig")
+        val version = zig.version()
+        val report = StringBuilder()
+        var passed = 0
+        val cases = File("src/test/testData/goals").listFiles()!!.sorted()
+            .filter { c -> System.getenv("ZIGDYM_GOAL")?.let { it == c.nameWithoutExtension } ?: true }
+        Goals.log = { report.append(it.lines().joinToString("\n") { l -> "     ~ $l" } + "\n") }
+        for (case in cases) {
+            Goals.forget()
+            val (code, test) = case.readText().split("// ---- hidden from the model\n")
+            var lines = code.trimEnd().lines()
+            var steps = 0
+            var slowest = 0L
+            var done = false
+            report.append("== ${case.nameWithoutExtension}\n")
+            while (steps < MAX_STEPS) {
+                val goal = Goals.find(lines).single()
+                val start = System.nanoTime()
+                val step = Goals.next(goal, lines, ollama, zig, version)
+                val ms = (System.nanoTime() - start) / 1_000_000
+                slowest = maxOf(slowest, ms)
+                if (step == null) {
+                    report.append("  no plan that compiles ($ms ms)\n")
+                    break
+                }
+                if (step.done) {
+                    done = true
+                    break
+                }
+                steps++
+                report.append("  $steps ($ms ms) ${step.step}\n      > ${step.example.trim()}\n")
+                lines = lines.subList(0, step.after) + step.example + lines.subList(step.after, lines.size)
+            }
+            val file = File.createTempFile("goal", ".zig")
+            file.writeText(lines.joinToString("\n") + "\n" + test)
+            val run = ProcessBuilder("zig", "test", file.path).redirectErrorStream(true).start()
+            val output = run.inputStream.bufferedReader().readText()
+            val ok = run.waitFor() == 0
+            file.delete()
+            if (ok) passed++
+            report.append("  -> ${if (ok) "PASS" else "FAIL"} after $steps steps${if (done) "" else " (not done)"}; slowest $slowest ms\n")
+            report.append(lines.joinToString("\n") { "     | $it" } + "\n")
+            if (!ok) report.append(output.lines().filter { "error" in it || "expected" in it }.take(3).joinToString("\n") { "     ! $it" } + "\n")
+        }
+        report.append("# passed $passed of ${cases.size}\n")
+        File("build/live-goals.txt").writeText(report.toString())
+        println("passed $passed of ${cases.size}")
+    }
+
+    private companion object {
+        const val MAX_STEPS = 25
+    }
+}

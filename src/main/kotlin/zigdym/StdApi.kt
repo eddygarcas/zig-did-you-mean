@@ -49,7 +49,9 @@ class StdApi(private val std: File) {
         }
         // The types the function receives: what it calls on them, or what the error says is missing.
         for (type in paramTypes.map { it.removePrefix("std.") }.distinct()) {
-            val wanted = members(type)?.filter { (name, _) -> name == missing || name in used } ?: continue
+            val wanted = members(type)?.filter { (name, _) ->
+                name in used || missing != null && (name.startsWith(missing) || missing.startsWith(name))
+            } ?: continue
             if (wanted.isEmpty()) continue
             out += "${qualified(type)} has:\n" + wanted.joinToString("\n") { "  " + it.second }
             wanted.forEach { signatures += type to it.second }
