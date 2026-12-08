@@ -8,7 +8,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Scores real Ollama models on src/test/testData/mistakes. Opt-in:
  * ZIGDYM_MODELS=qwen3:14b,qwen2.5:latest ./gradlew test --tests '*LiveModelTest' --rerun
- * The report is written to build/live-models.txt.
+ * The report is written to build/live-models.txt. ZIGDYM_CASES=ruby scores src/test/testData/ruby instead,
+ * and ZIGDYM_OLLAMA sets the Ollama address.
  */
 class LiveModelTest {
     @Test
@@ -22,10 +23,10 @@ class LiveModelTest {
         for (model in models) {
             var raw = ""
             val stats = mutableListOf<com.google.gson.JsonObject>()
-            val ollama = Ollama("http://localhost:11434", model, "10m").apply { onStats = { stats += it } }
+            val ollama = Ollama(System.getenv("ZIGDYM_OLLAMA") ?: "http://localhost:11434", model, "10m").apply { onStats = { stats += it } }
             val suggester = Suggester(zig, ollama, onAnswer = { raw += it + "\n" })
             val only = System.getenv("ZIGDYM_ONLY")?.split(",") // file names, to look into a few
-            val results = File("src/test/testData/mistakes").listFiles()!!.sorted()
+            val results = File("src/test/testData/" + (System.getenv("ZIGDYM_CASES") ?: "mistakes")).listFiles()!!.sorted()
                 .filter { only == null || it.nameWithoutExtension in only }.map { file ->
                 val (source, hidden) = file.readText().split("// ---- hidden from the model\n")
                 val check = zig.check(source)
