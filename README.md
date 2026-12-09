@@ -86,7 +86,7 @@ Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
    and the failing check, and writes it again (up to 6 times). A goal with no checked solution gets no
    steps. When your lines go another way than the solution, it is worked out again from your code.
    `ZIGDYM_GOALS=<model>` runs `GoalsTest.liveGoals`: a learner who types each step for every case in
-   `src/test/testData/goals`, then a hidden test the model never saw; qwen3:14b passes 8 of 10.
+   `src/test/testData/goals`, then a hidden test the model never saw; qwen3:14b passes 9 of 10.
 
 ## Skills: teaching the model your own fixes
 

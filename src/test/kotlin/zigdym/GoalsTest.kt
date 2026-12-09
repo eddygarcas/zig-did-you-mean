@@ -103,6 +103,11 @@ class GoalsTest {
         org.junit.Assert.assertTrue(failed.failures, "at: test \"f wrong\" { try std.testing.expectEqual(5, f(1)); }" in failed.failures)
         org.junit.Assert.assertFalse(failed.failures, "the following test command" in failed.failures)
         assertEquals("no test ran", false, zig.runTests(source, listOf("nothing")).passed)
+        // A string that differs: both strings, so the model sees what its code made.
+        val strings = zig.runTests("const std = @import(\"std\");\nfn j() []const u8 { return \"a,b, c\"; }\n" +
+            "test \"j\" { try std.testing.expectEqualStrings(\"a, b, c\", j()); }\n", listOf("j"))
+        org.junit.Assert.assertTrue(strings.failures, "expected this output" in strings.failures &&
+            "\na, b, c\n" in strings.failures && "instead found this" in strings.failures && "\na,b, c" in strings.failures)
     }
 
     /** The std names in the plan prompt: current ones only, and few enough for a small context. */
@@ -113,6 +118,35 @@ class GoalsTest {
         org.junit.Assert.assertTrue(names, "splitScalar" in names && "allocUpperString" in names && "dupe" in names)
         org.junit.Assert.assertFalse("deprecated split is not offered", Regex("""\bsplit\b""").containsMatchIn(names))
         org.junit.Assert.assertTrue("${names.length} characters", names.length < 6000)
+    }
+
+    /** A block given as one line is split into its lines; a '\n' inside a literal stays one line. */
+    @Test
+    fun aBlockGivenAsOneLineIsSplit() {
+        assertEquals(listOf("for (numbers) |num| {", "    total += num;", "}"), Goals.codeLines("for (numbers) |num| {\n    total += num;\n}"))
+        assertEquals(listOf("var it = std.mem.splitScalar(u8, text, '\\n');"), Goals.codeLines("var it = std.mem.splitScalar(u8, text, '\n');"))
+        assertEquals(listOf("const s = \"a\\n\\\"b\";", "x;"), Goals.codeLines("const s = \"a\n\\\"b\";\nx;"))
+    }
+
+    /** A std function the goal names is offered with its signature. */
+    @Test
+    fun aStdFunctionTheGoalNamesIsOffered() {
+        val std = ZigCompiler("zig").stdApi!!
+        val join = Goals.goalFunctions(std, "join the words with \", \" between them, like Ruby's words.join(\", \")")!!
+        org.junit.Assert.assertTrue(join, "std.mem: pub fn join(allocator: Allocator, separator: []const u8" in join)
+        assertEquals(null, Goals.goalFunctions(std, "count the vowels (a, e, i, o, u) in the word"))
+    }
+
+    /** A string a test didn't get, said in words: what is extra, missing or different. */
+    @Test
+    fun aDifferentStringIsSaidInWords() {
+        val failures = "1/1 check.test.joinWords...\n====== expected this output: =========\na, b, c\n======== instead found this: =========\n" +
+            "a, b, c,\nFAIL (TestExpectedEqual)\nat: try std.testing.expectEqualStrings(\"a, b, c\", s);"
+        assertEquals("The string your code made is \"a, b, c,\" (8 characters); the test expects \"a, b, c\" (7). " +
+            "Yours has \",\" too many at the end.", Goals.stringDifference(failures))
+        val differs = Goals.stringDifference("====== expected this output: =========\na, b\n======== instead found this: =========\na,b\nFAIL (x)")!!
+        org.junit.Assert.assertTrue(differs, "first differ at character 3" in differs)
+        assertEquals(null, Goals.stringDifference("expected 5, found 2"))
     }
 
     /** What a plan that doesn't compile is told: the real names near the one it got wrong. */

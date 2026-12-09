@@ -148,15 +148,20 @@ object Goals {
     private fun plan(goal: Goal, source: List<String>, tests: List<GoalTest>, ollama: Ollama, zig: ZigCompiler, version: String): Plan? {
         val messages = mutableListOf(
             mapOf("role" to "system", "content" to SYSTEM.replace("VERSION", version) + (zig.stdApi?.let { "\n\n" + stdNames(it) } ?: "")),
-            mapOf("role" to "user", "content" to "Goal: ${goal.text}\n\nThe function so far (the goal is the `// goal:` comment):\n${goal.function}" +
+            mapOf("role" to "user", "content" to "Goal: ${goal.text}\n\n" +
+                (zig.stdApi?.let { goalFunctions(it, goal.text) }?.let { "$it\n\n" } ?: "") +
+                "The function so far (the goal is the `// goal:` comment):\n${goal.function}" +
                 "\n\nThe learner's tests, which the code must pass:\n" + tests.joinToString("\n\n") { it.text }),
         )
         // Errors the file has anyway, outside this function: a plan may leave those, and nothing else.
         val functionStart = goal.lastLine - goal.function.split("\n").size + 1
         val existing = zig.check(source.joinToString("\n")).errors
             .filter { it.line < functionStart || it.line > goal.lastLine }.map { it.message }.toSet()
-        val paramTypes = PARAM_STD_TYPE.findAll(source.getOrNull(functionStart - 1).orEmpty()).map { it.groupValues[1] }.toList()
+        // The types the function receives, like the allocator: where alloc and dupe are.
+        val header = (goal.line - 1 downTo 0).firstOrNull { FUNCTION.containsMatchIn(source[it]) }?.let { source[it] }.orEmpty()
+        val paramTypes = PARAM_STD_TYPE.findAll(header).map { it.groupValues[1] }.toList()
         val base = source[goal.line - 1].takeWhile(Char::isWhitespace)
+        var lastFailures: String? = null
         repeat(ATTEMPTS) { attempt ->
             val answer = ollama.chat(messages, SCHEMA, temperature = if (attempt == 0) 0.0 else 0.3, maxTokens = 1200)
             val plan = parse(answer)?.let { indented(it, base) } ?: return null
@@ -171,7 +176,12 @@ object Goals {
                 val run = zig.runTests(file.joinToString("\n"), tests.map { it.name })
                 log?.invoke("tests: " + if (run.passed) "pass" else run.failures)
                 if (run.passed) return plan
+                // The same failure again: tweaking that plan isn't working.
+                val again = run.failures == lastFailures
+                lastFailures = run.failures
                 messages += mapOf("role" to "user", "content" to "That compiles, but the learner's tests fail:\n" + run.failures +
+                    (stringDifference(run.failures)?.let { "\n$it" } ?: "") +
+                    (if (again) "\nYour last two plans failed the same way: write it a different way, for example with a function from the standard library list." else "") +
                     "\nWork out by hand what the goal asks for each test input, find the line that gets it wrong, then give all the lines again, fixed.")
                 return@repeat
             }
@@ -196,6 +206,27 @@ object Goals {
      * the model's memory of std is of older versions.
      */
     /**
+     * Where the string a test expected and the one the code made differ, in words: a model reads past a
+     * trailing comma in two strings shown one above the other.
+     */
+    internal fun stringDifference(failures: String): String? {
+        val lines = failures.lines()
+        val expectedAt = lines.indexOfFirst { "expected this output" in it }.takeIf { it >= 0 } ?: return null
+        val foundAt = lines.indexOfFirst { "instead found this" in it }.takeIf { it > expectedAt } ?: return null
+        val expected = lines.subList(expectedAt + 1, foundAt).joinToString("\n")
+        val found = lines.drop(foundAt + 1).takeWhile { !it.startsWith("FAIL") && !it.startsWith("at: ") }.joinToString("\n")
+        fun shown(text: String) = "\"" + text.replace("\n", "\\n") + "\""
+        return "The string your code made is ${shown(found)} (${found.length} characters); the test expects ${shown(expected)} (${expected.length}). " + when {
+            found.startsWith(expected) -> "Yours has ${shown(found.substring(expected.length))} too many at the end."
+            expected.startsWith(found) -> "Yours is missing ${shown(expected.substring(found.length))} at the end."
+            else -> {
+                val at = expected.indices.firstOrNull { it >= found.length || expected[it] != found[it] } ?: expected.length
+                "They first differ at character ${at + 1}: the test has ${shown(expected.substring(at).take(10))}, yours has ${shown(found.substring(minOf(at, found.length)).take(10))}."
+            }
+        }
+    }
+
+    /**
      * [plan] indented from [base] by its braces, whatever indentation the model gave it: the goal's code
      * is found by its indentation, so a line the learner types at the model's column 0 would be outside it.
      */
@@ -219,14 +250,58 @@ object Goals {
         "std.$owner: " + names.joinToString(", ")
     }.joinToString("\n", prefix = "The functions this Zig's standard library has (use these names, not older ones):\n")
 
+    /**
+     * The std functions named by a Ruby call in the goal, with their signatures: "like Ruby's words.join(", ")"
+     * is `std.mem.join`. A small model writes the loop by hand when it only has the name in a long list.
+     */
+    internal fun goalFunctions(std: StdApi, goal: String): String? {
+        // Only a method the goal shows called, like words.join(", "): a word like "count" in the goal's own
+        // words would offer std.mem.count to a goal that counts vowels.
+        val words = Regex("""\.([A-Za-z_][A-Za-z0-9_]*)\(""").findAll(goal).map { it.groupValues[1].lowercase() }.toSet()
+        val found = STD_OWNERS.flatMap { owner ->
+            std.currentMembers(owner)?.first.orEmpty()
+                .filter { (name, sig) -> name.lowercase() in words && sig.trimStart().startsWith("pub fn") }
+                .map { "std.$owner: ${it.second.trim()}" }
+        }.distinct()
+        return found.takeIf { it.isNotEmpty() }?.joinToString("\n", prefix = "Standard library functions named in the goal:\n")
+    }
+
     private val STD_OWNERS = listOf("mem", "ascii", "fmt", "mem.Allocator")
 
+    /**
+     * [code] split at its newlines, except those inside a '...' or "..." literal: there it is the model's
+     * '\n' that JSON decoded, and it goes back to '\n'.
+     */
+    internal fun codeLines(code: String): List<String> {
+        val lines = mutableListOf<String>()
+        val line = StringBuilder()
+        var quote: Char? = null
+        var i = 0
+        while (i < code.length) {
+            val c = code[i]
+            when {
+                c == '\n' && quote != null -> line.append("\\n")
+                c == '\n' -> { lines += line.toString(); line.clear() }
+                quote != null && c == '\\' && i + 1 < code.length -> { line.append(c).append(code[i + 1]); i++ }
+                quote != null && c == quote -> { quote = null; line.append(c) }
+                quote == null && (c == '"' || c == '\'') && !line.trimStart().startsWith("//") -> { quote = c; line.append(c) }
+                else -> line.append(c)
+            }
+            i++
+        }
+        lines += line.toString()
+        return lines
+    }
+
     private fun parse(answer: String): Plan? = runCatching {
-        val lines = JsonParser.parseString(answer).asJsonObject["lines"].asJsonArray.map {
+        val lines = JsonParser.parseString(answer).asJsonObject["lines"].asJsonArray.flatMap {
             val o = it.asJsonObject
-            // A line is one line: a newline in it is the model's '\n' decoded by JSON.
-            PlanLine(o["code"].asString.trimEnd().replace("\n", "\\n"), o["explain"].asString.trim())
-        }.filter { it.code.isNotBlank() }
+            val explain = o["explain"].asString.trim()
+            // The model sometimes gives a whole block as one line: each of its lines is a step of its own.
+            codeLines(o["code"].asString).filter { l -> l.isNotBlank() }.map { l ->
+                PlanLine(l.trimEnd(), if (l.trim() == "}") "Close the block." else explain)
+            }
+        }
         Plan(lines).takeIf { lines.isNotEmpty() }
     }.getOrNull()
 

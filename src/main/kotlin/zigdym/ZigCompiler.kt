@@ -19,6 +19,7 @@ data class CheckResult(val stage: Stage, val errors: List<ZigError>)
 
 data class TestRun(val passed: Boolean, val failures: String)
 
+private const val STRING_DIFF_LINES = 16
 private val ALL_PASSED = Regex("""All (\d+) tests passed""")
 private val FAILURE_LINE = listOf("...FAIL", "...expected", "expected ", "error:", "panic:", "leaked", "FAIL (")
 
@@ -195,14 +196,19 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
             val passed = ALL_PASSED.find(output)?.groupValues?.get(1)?.toInt()?.let { it > 0 } ?: false
             // What failed, and where in this file: zig's trace shows the failing line of the test.
             val lines = output.lines()
+            // expectEqualStrings prints the expected and the found string, each over its own lines.
+            val strings = lines.indices.filter { "expected this output" in lines[it] }.flatMap { start ->
+                lines.drop(start).takeWhile { !it.startsWith("FAIL (") && !it.matches(Regex("=+")) }.take(STRING_DIFF_LINES)
+            }.toSet()
             val failures = lines.mapIndexedNotNull { i, line ->
                 when {
                     line.startsWith("error: the following test command") -> null
+                    line in strings -> line.replace("\u2403", "").trimEnd().takeIf { it.isNotBlank() }
                     FAILURE_LINE.any { it in line } -> line.trim()
                     target.toString() in line && " in " in line -> lines.getOrNull(i + 1)?.trim()?.let { "at: $it" }
                     else -> null
                 }
-            }.distinct().take(12).joinToString("\n")
+            }.distinct().take(12 + STRING_DIFF_LINES).joinToString("\n")
             return TestRun(passed, if (passed) "" else failures.ifBlank { "The tests didn't finish (an endless loop?)." })
         } catch (_: IOException) {
             return TestRun(false, "The tests couldn't be run.")
