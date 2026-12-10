@@ -29,6 +29,13 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.15.5</p>
+        <ul>
+            <li>Goal help solves more goals: the model is shown how this Zig writes a line it wrote the old way
+                (such as a for loop with an index), told which parameter it left unused, and a <code>var</code>
+                that never changes is made <code>const</code> for it, so the errors behind it come out sooner.
+                On ten goals it was never tuned on, 7 get a solution, up from 6.</li>
+        </ul>
         <p>0.15.4</p>
         <ul>
             <li>Goal help answers sooner: once a goal has a test, its steps are worked out in the background

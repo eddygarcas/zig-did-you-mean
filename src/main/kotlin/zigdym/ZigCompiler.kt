@@ -7,7 +7,10 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
 /** [line] is 1-based, as printed by zig. [hints] are the compiler's notes, e.g. "consider using 'const'". */
-data class ZigError(val line: Int, val message: String, val hints: List<String> = emptyList())
+data class ZigError(val line: Int, val message: String, val hints: List<String> = emptyList()) {
+    /** Where on the line zig points, from 1; 0 if unknown. Not part of equality: an edit moves it. */
+    var column: Int = 0
+}
 
 /**
  * The compiler stops at the first stage that fails, so errors of a later stage are hidden until then.
@@ -349,7 +352,9 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         val found = mutableListOf<ZigError>()
         var elsewhere: String? = null
         for (text in output.lineSequence()) {
-            val ownLine = OWN_LINE.find(text)?.groupValues?.get(1)?.toInt()
+            val own = OWN_LINE.find(text)
+            val ownLine = own?.groupValues?.get(1)?.toInt()
+            val ownColumn = own?.groupValues?.get(2)?.toInt() ?: 0
             val message = text.substringAfter(": error: ", "")
             // A note pointing into std (where a function is declared) keeps that place, for StdApi.
             val hint = text.substringAfter(": note: ", "").let { note ->
@@ -358,7 +363,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
             }
             if (message.isNotEmpty()) {
                 elsewhere = message.takeIf { ownLine == null && "/std/" in text.substringBefore(": error: ") }
-                if (ownLine != null) found += ZigError(ownLine, message)
+                if (ownLine != null) found += ZigError(ownLine, message).also { it.column = ownColumn }
             } else if (hint.isNotEmpty()) {
                 if (elsewhere == null && found.isNotEmpty()) found[found.lastIndex] = found.last().let { it.copy(hints = it.hints + hint) }
             } else if (ownLine != null && elsewhere != null) {
@@ -376,7 +381,7 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     private companion object {
         val LANGREF = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<String>>()
         const val OWN = "<stdin>"
-        val OWN_LINE = Regex("""<stdin>:(\d+):\d+""")
+        val OWN_LINE = Regex("""<stdin>:(\d+):(\d+)""")
         val UNRESOLVED = Regex("no module named|unable to load|outside module path")
         const val RESTORE_ROUNDS = 40
         const val PROBE = "zigdym-probe"

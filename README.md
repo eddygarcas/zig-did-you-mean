@@ -90,9 +90,11 @@ Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
    are kept between IDE runs (Settings: "Work out goal steps ahead of time"). When you're done, it
    points out a case your tests don't try yet: an empty input, a `null` answer, or an error.
    `ZIGDYM_GOALS=<model>` runs `GoalsTest.liveGoals`: a learner who types each step for every case in
-   `src/test/testData/goals`, then a hidden test the model never saw; qwen3:14b passes 10 of 10. Those
-   goals were used to tune it; on ten goals written afterwards and never tuned on
-   (`ZIGDYM_GOAL_DIR=goals-new`), it passes 4 of 10.
+   `src/test/testData/goals`, then a hidden test the model never saw. qwen3:14b passes 9 or 10 of 10
+   there, but those goals were used to tune it. `ZIGDYM_GOAL_DIR` picks another set: `goals-new` (written
+   after that tuning; the fixes in 0.15.5 came from its failures) passes 5 of 10, and `goals-new2`
+   (written after those fixes, never tuned on) passes 7 of 10, against 6 of 10 before them. A run varies
+   by about one goal.
 
 ## Skills: teaching the model your own fixes
 
@@ -161,8 +163,8 @@ Code that still compiles but uses something std has deprecated:
 - Learning mode explains about 35 ideas, compared with Ruby; other mistakes are marked with the
   compiler's message and get the usual fix.
 - Goal help is only as good as your tests: the solution passes them, which may not be all you meant.
-  Working one out can take minutes on a small graphics card. On goals it wasn't tuned on, about 4 in 10
-  get a solution; the others get no steps.
+  Working one out can take minutes on a small graphics card. On goals it wasn't tuned on, about 6 or 7
+  in 10 get a solution; the others get no steps.
 
 ## License
 

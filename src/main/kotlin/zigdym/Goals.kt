@@ -303,11 +303,10 @@ object Goals {
         var lastFailures: String? = null
         repeat(ATTEMPTS) { attempt ->
             val answer = ollama.chat(messages, if (lastFailures != null) SCHEMA_WITH_WORK else SCHEMA, temperature = if (attempt == 0) 0.0 else 0.3, maxTokens = 2000)
-            val plan = parse(answer)?.let { indented(it, base) } ?: return null
             messages += mapOf("role" to "assistant", "content" to answer)
-            val file = withCode(goal, source, plan.lines.map { it.code })
-            // Anything new counts, also an error zig reports inside std for a call in the plan.
-            val errors = zig.check(file.joinToString("\n")).errors.filter { it.message !in existing }
+            // A `var` that is never changed is made `const`, as zig asks: it means the same, and zig stops at
+            // this kind of error before it looks at types, so the errors behind it come out now.
+            val (plan, file, errors) = settled(goal, source, parse(answer)?.let { indented(it, base) } ?: return null, zig, existing)
             val work = runCatching { JsonParser.parseString(answer).asJsonObject["work"].asString }.getOrDefault("")
             log?.invoke("attempt ${attempt + 1}:\nwork: $work\n" + plan.lines.joinToString("\n") { it.code } +
                 "\n" + errors.joinToString("\n") { e -> "!! ${e.line}: ${e.message}" })
@@ -334,7 +333,7 @@ object Goals {
                     ?.takeIf(told::add)?.let { "\nWhat this Zig's standard library has:\n$it" } ?: ""
                 // The language rule behind it, as the learner would be taught it.
                 val idea = Concepts.find(e, file)?.let { "\nWhy: ${it.explain}" } ?: ""
-                "line \"$line\": ${e.message}$idea$facts"
+                "line \"$line\": ${e.message}${unusedParameter(e, file)}$idea$facts${currentWay(e, file, zig, existing)}"
             }
             log?.invoke("feedback:\n$feedback")
             messages += mapOf("role" to "user", "content" to "That doesn't compile:\n$feedback\n" +
@@ -347,6 +346,48 @@ object Goals {
      * The functions std has now, for the parts a beginner's goal mostly needs, read from this Zig's std:
      * the model's memory of std is of older versions.
      */
+    /** The plan with every `var` zig says is never changed made `const`, the file with it, and its errors. */
+    private fun settled(goal: Goal, source: List<String>, plan: Plan, zig: ZigCompiler, existing: Set<String>): Triple<Plan, List<String>, List<ZigError>> {
+        var lines = plan.lines
+        repeat(MAX_SETTLE) {
+            val file = withCode(goal, source, lines.map { it.code })
+            // Anything new counts, also an error zig reports inside std for a call in the plan.
+            val errors = zig.check(file.joinToString("\n")).errors.filter { it.message !in existing }
+            val fixes = errors.filter { it.message == NEVER_MUTATED }.map { it.line - goal.line - 1 }
+                .filter { it in lines.indices && VAR.containsMatchIn(lines[it].code) }.toSet()
+            if (fixes.isEmpty()) return Triple(Plan(lines), file, errors)
+            lines = lines.mapIndexed { i, l -> if (i in fixes) l.copy(code = VAR.replaceFirst(l.code, "$1const ")) else l }
+        }
+        val file = withCode(goal, source, lines.map { it.code })
+        return Triple(Plan(lines), file, zig.check(file.joinToString("\n")).errors.filter { it.message !in existing })
+    }
+
+    /** "unused function parameter" names no parameter: which one, read at zig's column. */
+    internal fun unusedParameter(e: ZigError, file: List<String>): String {
+        if (e.message != "unused function parameter" || e.column <= 0) return ""
+        val name = Regex("""^[A-Za-z_]\w*""").find(file.getOrNull(e.line - 1).orEmpty().drop(e.column - 1))?.value ?: return ""
+        return "\nThe parameter `$name` isn't used: your lines must use it, as the function's header stays as it is."
+    }
+
+    /**
+     * The line written the way this Zig writes it, when a mechanical update of old code (a cast that took
+     * the type first, a renamed std function) makes the error go: the model remembers older Zig. It is
+     * told, not changed for it, so the line keeps what it meant.
+     */
+    private fun currentWay(e: ZigError, file: List<String>, zig: ZigCompiler, existing: Set<String>): String {
+        val line = file.getOrNull(e.line - 1) ?: return ""
+        val fixed = Migrations.line(line).take(MIGRATION_TRIES).firstOrNull { candidate ->
+            val changed = file.toMutableList().also { it[e.line - 1] = candidate }
+            zig.check(changed.joinToString("\n")).errors.filter { it.message !in existing }.none { it.line == e.line }
+        } ?: return ""
+        return "\nThis Zig writes it: `${fixed.trim()}`"
+    }
+
+    private const val NEVER_MUTATED = "local variable is never mutated"
+    private val VAR = Regex("""^(\s*)var\s+""")
+    private const val MAX_SETTLE = 4
+    private const val MIGRATION_TRIES = 3
+
     /**
      * Where the string a test expected and the one the code made differ, in words: a model reads past a
      * trailing comma in two strings shown one above the other.

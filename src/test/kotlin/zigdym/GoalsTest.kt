@@ -200,6 +200,17 @@ class GoalsTest {
         }
     }
 
+    /** "unused function parameter" is told with the parameter's name, read at zig's column. */
+    @Test
+    fun anUnusedParameterIsNamed() {
+        val zig = ZigCompiler("zig")
+        val source = "const std = @import(\"std\");\npub fn cap(gpa: std.mem.Allocator, text: []const u8) usize {\n    return text.len;\n}\n" +
+            "test { _ = cap(std.testing.allocator, \"a\"); }\n"
+        val error = zig.check(source).errors.single { it.message == "unused function parameter" }
+        assertEquals("\nThe parameter `gpa` isn't used: your lines must use it, as the function's header stays as it is.",
+            Goals.unusedParameter(error, source.split("\n")))
+    }
+
     /** A block given as one line is split into its lines; a '\n' inside a literal stays one line. */
     @Test
     fun aBlockGivenAsOneLineIsSplit() {
