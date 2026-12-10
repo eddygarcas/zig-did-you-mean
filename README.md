@@ -5,6 +5,9 @@
 
 JetBrains plugin: when a line of Zig doesn't compile, it suggests what you probably meant.
 
+For Neovim / LazyVim: [zig-did-you-mean.nvim](https://github.com/eddygarcas/zig-did-you-mean.nvim) has the
+learning mode, the fixes and goal help.
+
 ![Older ArrayList code updated across the function with Alt+Enter](docs/media/arraylist-fix.gif)
 
 Video (26 s): https://youtu.be/VzoCl-B6gjs
