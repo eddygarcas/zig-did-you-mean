@@ -115,6 +115,11 @@ class GoalsTest {
             listOf("countLines")).failures
         org.junit.Assert.assertTrue(lines, "passes: try std.testing.expectEqual(3, countLines(\"a\\nb\\nc\"));" in lines &&
             "FAILS:  try std.testing.expectEqual(0, countLines(\"\"));  -> your code gave 1" in lines)
+        // The same through an alias of std.testing.
+        val aliased = zig.runTests("const std = @import(\"std\");\nconst t = std.testing;\nfn half(n: u32) u32 {\n    return n / 2 + 1;\n}\n" +
+            "test \"half\" {\n    try t.expectEqual(2, half(4));\n    try t.expect(half(0) == 0);\n}\n", listOf("half")).failures
+        org.junit.Assert.assertTrue(aliased, "FAILS:  try t.expectEqual(2, half(4));  -> your code gave 3" in aliased &&
+            "FAILS:  try t.expect(half(0) == 0);" in aliased)
         // A string that differs: both strings, so the model sees what its code made.
         val strings = zig.runTests("const std = @import(\"std\");\nfn j() []const u8 { return \"a,b, c\"; }\n" +
             "test \"j\" { try std.testing.expectEqualStrings(\"a, b, c\", j()); }\n", listOf("j"))
@@ -130,6 +135,69 @@ class GoalsTest {
         org.junit.Assert.assertTrue(names, "splitScalar" in names && "allocUpperString" in names && "dupe" in names)
         org.junit.Assert.assertFalse("deprecated split is not offered", Regex("""\bsplit\b""").containsMatchIn(names))
         org.junit.Assert.assertTrue("${names.length} characters", names.length < 6000)
+    }
+
+    /** A case the tests don't try yet, from the function's header: empty input, no answer, a failure. */
+    @Test
+    fun aMissingTestIsSuggested() {
+        fun suggestion(file: String): Pair<String, String>? {
+            val lines = file.lines()
+            val goal = Goals.find(lines).single()
+            return Goals.missingTest(goal, Goals.tests(lines, goal))
+        }
+        val count = "const std = @import(\"std\");\npub fn countLines(text: []const u8) usize {\n    // goal: count lines\n}\n" +
+            "test \"countLines\" {\n    try std.testing.expectEqual(3, countLines(\"a\\nb\\nc\"));\n}\n"
+        val empty = suggestion(count)!!
+        org.junit.Assert.assertTrue(empty.first, "empty text" in empty.first)
+        assertEquals("    try std.testing.expectEqual(what_you_expect, countLines(\"\"));", empty.second)
+        assertEquals(null, suggestion(count.removeSuffix("}\n") + "    try std.testing.expectEqual(0, countLines(\"\"));\n}\n"))
+        val largest = "const std = @import(\"std\");\npub fn largest(numbers: []const i32) ?i32 {\n    // goal: the largest\n}\n" +
+            "test \"largest\" {\n    try std.testing.expectEqual(@as(?i32, 9), largest(&.{ 3, 9 }));\n}\n"
+        assertEquals("    try std.testing.expectEqual(what_you_expect, largest(&.{}));", suggestion(largest)!!.second)
+        val withEmpty = largest.replace("largest(&.{ 3, 9 }));", "largest(&.{ 3, 9 }));\n    try std.testing.expectEqual(@as(?i32, 7), largest(&.{}));")
+        assertEquals("    try std.testing.expect(largest(...) == null);", suggestion(withEmpty)!!.second)
+        val age = "const std = @import(\"std\");\npub fn parseAge(gpa: std.mem.Allocator, n: u32) !u8 {\n    // goal: the age\n}\n" +
+            "test \"parseAge\" {\n    try std.testing.expectEqual(42, try parseAge(std.testing.allocator, 42));\n}\n"
+        assertEquals("    try std.testing.expectError(error.WhatGoesWrong, parseAge(std.testing.allocator, ...));", suggestion(age)!!.second)
+        val point = "const std = @import(\"std\");\nconst P = struct {\n    x: i32,\n    pub fn far(self: P, xs: []const i32) bool {\n" +
+            "        // goal: far\n    }\n};\ntest \"far\" {\n    try std.testing.expect((P{ .x = 1 }).far(&.{ 1 }));\n}\n"
+        assertEquals("    try std.testing.expectEqual(what_you_expect, value.far(&.{}));", suggestion(point)!!.second)
+    }
+
+    /** A new plan that changes a line the learner wrote says which line, and what goes there. */
+    @Test
+    fun aLineThatMustChangeIsPointedAt() {
+        val lines = "pub fn f(text: []const u8) usize {\n    // goal: count\n    var n: usize = 1;\n    return n;\n}".lines()
+        val goal = Goals.find(lines).single()
+        val plan = Plan(listOf(PlanLine("    var n: usize = 0;", "Start at zero."), PlanLine("    return n;", "Give it back.")))
+        assertEquals(null, Goals.step(goal, plan))
+        val step = Goals.rework(goal, plan)!!
+        assertEquals(3, step.replaces)
+        assertEquals("    var n: usize = 0;", step.example)
+        org.junit.Assert.assertTrue(step.step, step.step.startsWith("To pass all your tests, line 3 has to change"))
+    }
+
+    /** Plans are kept on disk between IDE runs, one file per zig version and model. */
+    @Test
+    fun plansAreKeptOnDisk() {
+        val dir = java.nio.file.Files.createTempDirectory("zigdym-plans").toFile()
+        try {
+            val lines = "pub fn f() u8 {\n    // goal: one\n}\ntest \"f\" {\n    try @import(\"std\").testing.expectEqual(1, f());\n}".lines()
+            val goal = Goals.find(lines).single()
+            val tests = Goals.tests(lines, goal)
+            Goals.forget()
+            Goals.useStore(dir, "0.17.1", "qwen3:14b")
+            Goals.remember(Goals.planKey(goal, tests), Plan(listOf(PlanLine("    return 1;", "Give back one."))))
+            Goals.forget()
+            assertEquals(null, Goals.cached(goal, tests))
+            Goals.useStore(dir, "0.17.1", "qwen3:14b")
+            assertEquals("    return 1;", Goals.cached(goal, tests)!!.example)
+            Goals.useStore(dir, "0.17.1", "another-model")
+            assertEquals(null, Goals.cached(goal, tests))
+        } finally {
+            Goals.forget()
+            dir.deleteRecursively()
+        }
     }
 
     /** A block given as one line is split into its lines; a '\n' inside a literal stays one line. */
@@ -189,7 +257,8 @@ class GoalsTest {
         val version = zig.version()
         val report = StringBuilder()
         var passed = 0
-        val cases = File("src/test/testData/goals").listFiles()!!.sorted()
+        // ZIGDYM_GOAL_DIR=goals-new: goals written after the tuning, never tuned on.
+        val cases = File("src/test/testData/" + (System.getenv("ZIGDYM_GOAL_DIR") ?: "goals")).listFiles()!!.sorted()
             .filter { c -> System.getenv("ZIGDYM_GOAL")?.let { it == c.nameWithoutExtension } ?: true }
         Goals.log = { report.append(it.lines().joinToString("\n") { l -> "     ~ $l" } + "\n") }
         for (case in cases) {

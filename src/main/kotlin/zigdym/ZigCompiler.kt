@@ -21,10 +21,11 @@ data class TestRun(val passed: Boolean, val failures: String)
 
 private const val STRING_DIFF_LINES = 16
 private val CHECK_CALL = linkedMapOf(
-    "std.testing.expectEqualStrings(" to "zdymEqualStrings",
-    "std.testing.expectEqual(" to "zdymEqual",
-    "std.testing.expect(" to "zdymExpect",
+    "expectEqualStrings" to "zdymEqualStrings",
+    "expectEqual" to "zdymEqual",
+    "expect" to "zdymExpect",
 )
+private val TESTING_ALIAS = Regex("""\bconst\s+([A-Za-z_]\w*)\s*=\s*(?:std|@import\("std"\))\.testing\s*;""")
 private val CHECK_RESULT = Regex("""(?m)^(?:.*?)zdym (\d+) (ok|got) (.*)$""")
 private val CHECK_HELPERS = """
 
@@ -245,9 +246,13 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
      * std.testing's expect functions replaced by ones that print and go on.
      */
     private fun eachCheck(source: String, target: Path, cache: String, names: List<String>): String? {
-        if (CHECK_CALL.keys.none { it in source }) return null
+        // std.testing by any name: `const t = std.testing;` makes `t.expectEqual(` a check too.
+        val prefixes = listOf("std.testing.", "@import(\"std\").testing.") +
+            TESTING_ALIAS.findAll(source).map { it.groupValues[1] + "." }.distinct()
+        val calls = prefixes.flatMap { prefix -> CHECK_CALL.map { (name, helper) -> Regex("""(?<![\w.])${Regex.escape(prefix + name)}\(""") to helper } }
+        if (calls.none { it.first.containsMatchIn(source) }) return null
         var instrumented = source
-        for ((call, helper) in CHECK_CALL) instrumented = instrumented.replace(call, "$helper(@src(), ")
+        for ((call, helper) in calls) instrumented = call.replace(instrumented, "$helper(@src(), ")
         Files.writeString(target, instrumented + CHECK_HELPERS)
         val output = run("", "test", target.toString(), "--cache-dir", cache, *names.flatMap { listOf("--test-filter", it) }.toTypedArray())
         val lines = source.lines()

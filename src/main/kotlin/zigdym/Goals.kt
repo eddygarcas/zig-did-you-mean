@@ -11,13 +11,20 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.psi.PsiFile
 import java.util.Optional
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.io.File
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.intellij.openapi.application.ApplicationManager
 
 /**
  * The next step towards a goal: in words, the std names it uses, and the line that does it, which goes
  * after line [after] of the file (the goal comment or a line of the learner's code).
  */
-data class GoalStep(val done: Boolean, val step: String, val names: List<String>, val example: String, val after: Int = 0)
+data class GoalStep(val done: Boolean, val step: String, val names: List<String>, val example: String, val after: Int = 0,
+                    /** The learner's line this one takes the place of, if any. */
+                    val replaces: Int? = null)
 
 /** A `// goal:` comment and the code written for it so far, in [function] (its text so far, and its [name]). */
 data class Goal(val line: Int, val text: String, val lastLine: Int, val code: String, val function: String, val name: String? = null)
@@ -47,6 +54,13 @@ object Goals {
     private val PARAM_STD_TYPE = Regex(""":\s*(?:\*|\?|const\s+)*std\.([\w.]+)""")
     /** The latest solution for each goal, by the goal's text. */
     private val plans = ConcurrentHashMap<String, Plan>()
+    /** The learner's code each plan was made for, by [key]. */
+    private val madeFor = ConcurrentHashMap<String, String>()
+    /** Plans being worked out, by the same key: asking again waits for the one under way. */
+    private val pending = ConcurrentHashMap<String, CompletableFuture<Plan?>>()
+    /** Where [plans] are kept between IDE runs, one file per zig version and model; null keeps them in memory. */
+    @Volatile private var storeFile: File? = null
+    private const val STORED_PLANS = 300
 
     /** The goals in a file. A goal's code is the lines after it, up to the next goal or the end of its block. */
     fun find(lines: List<String>): List<Goal> = lines.indices.mapNotNull { i ->
@@ -88,6 +102,47 @@ object Goals {
         return "test \"$name\" {\n    try std.testing.$expect(what_you_expect, $call);\n}"
     }
 
+    /**
+     * A case the learner's tests don't try yet, as a question and a test to start from: an empty input when
+     * the function takes a slice, no answer when it returns an optional, a failure when it returns an error.
+     * From the function's header alone, so it needs no model. The edge cases are where code goes wrong.
+     */
+    fun missingTest(goal: Goal, tests: List<GoalTest>): Pair<String, String>? {
+        val name = goal.name ?: return null
+        val header = goal.function.lineSequence().firstOrNull { FUNCTION.containsMatchIn(it) } ?: return null
+        val params = header.substringAfter('(').substringBeforeLast(')').split(',').map { it.trim() }.filter { ':' in it }
+            .map { it.substringBefore(':').trim().removePrefix("comptime ").trim() to it.substringAfter(':').trim() }
+        val returns = header.substringAfterLast(')').substringBefore('{').trim()
+        val text = tests.joinToString("\n") { it.text.substringAfter("{") }
+        val method = params.firstOrNull()?.first == "self"
+        val args = params.drop(if (method) 1 else 0)
+        fun call(empty: Boolean): String {
+            val values = args.map { (_, type) ->
+                when {
+                    type.endsWith("Allocator") -> "std.testing.allocator"
+                    empty && type.matches(Regex("""\[\](const\s+)?u8""")) -> "\"\""
+                    empty && type.startsWith("[]") -> "&.{}"
+                    else -> "..."
+                }
+            }
+            return (if (method) "value." else "") + "$name(${values.joinToString(", ")})"
+        }
+        val unwrap = if (returns.startsWith("!")) "try " else ""
+        val slice = args.firstOrNull { (_, type) -> type.startsWith("[]") }
+        return when {
+            slice != null && "\"\"" !in text && "&.{}" !in text && "&[_]" !in text ->
+                "Your tests don't try an empty ${slice.first} yet. What should <code>$name</code> give for one?" to
+                    "    try std.testing.expectEqual(what_you_expect, $unwrap${call(true)});"
+            returns.removePrefix("!").startsWith("?") && "null" !in text ->
+                "<code>$name</code> can give <code>null</code>, but no test checks when. Which input has no answer?" to
+                    "    try std.testing.expect($unwrap${call(false)} == null);"
+            returns.startsWith("!") && "expectError" !in text && "isError" !in text ->
+                "<code>$name</code> can fail, but no test checks when. Which input should give an error?" to
+                    "    try std.testing.expectError(error.WhatGoesWrong, ${call(false)});"
+            else -> null
+        }
+    }
+
     /** The goal whose comment or code is on [line], if any. */
     fun at(lines: List<String>, line: Int) = find(lines).lastOrNull { line in it.line..it.lastLine }
 
@@ -120,7 +175,7 @@ object Goals {
     /** The next step if the plan made for an earlier version of this code still fits. */
     fun cached(goal: Goal, tests: List<GoalTest>): GoalStep? = plans[planKey(goal, tests)]?.let { step(goal, it) }
 
-    private fun planKey(goal: Goal, tests: List<GoalTest>) = goal.text + "\n" + tests.joinToString("\n") { it.text }
+    internal fun planKey(goal: Goal, tests: List<GoalTest>) = goal.text + "\n" + tests.joinToString("\n") { it.text }
 
     /**
      * The next step: from the goal's plan if the learner's code still follows it, otherwise from a new plan
@@ -130,9 +185,93 @@ object Goals {
         val tests = tests(source, goal)
         require(tests.isNotEmpty()) { "a goal needs a test first" }
         cached(goal, tests)?.let { return it }
-        val plan = plan(goal, source, tests, ollama, zig, version) ?: return null
-        plans[planKey(goal, tests)] = plan
-        return step(goal, plan)
+        val key = planKey(goal, tests)
+        // The plan was made for this very code and changes one of its lines: that again, without the model.
+        plans[key]?.takeIf { madeFor[key] == key(goal) }?.let { plan -> rework(goal, plan)?.let { return it } }
+        // A plan under way, started ahead or by an earlier Alt+Enter: it may fit this code.
+        pending[key]?.let { running -> runCatching { running.get() }; cached(goal, tests)?.let { return it } }
+        val plan = planOnce(key) { plan(goal, source, tests, ollama, zig, version) } ?: return null
+        madeFor[key] = key(goal)
+        return step(goal, plan) ?: rework(goal, plan)
+    }
+
+    /**
+     * A fresh plan that doesn't keep a line the learner wrote, as after a new test that line fails: which
+     * line has to change, and what the plan has in its place.
+     */
+    internal fun rework(goal: Goal, plan: Plan): GoalStep? {
+        val written = goal.code.lines().withIndex().filter { it.value.isNotBlank() && !it.value.trim().startsWith("//") }
+        val (position, wrong) = written.withIndex().firstOrNull { (_, w) -> plan.lines.none { same(it.code, w.value) } }
+            ?.let { it.index to it.value } ?: return null
+        val instead = plan.lines.getOrNull(position) ?: return null
+        val number = goal.line + 1 + wrong.index
+        return GoalStep(false, "To pass all your tests, line $number has to change: " + instead.explain,
+            STD_NAME.findAll(instead.code).map { it.value }.distinct().toList(), instead.code, number, replaces = number)
+    }
+
+    /**
+     * Starts working out the plan for [goal] in the background, so that Alt+Enter finds it ready: when the
+     * goal has tests, no plan yet, and no other plan is being worked out (one at a time, as the model is).
+     */
+    fun prefetch(goal: Goal, source: List<String>, ollama: () -> Ollama, zig: () -> ZigCompiler, version: String) {
+        val tests = tests(source, goal)
+        // Not for a test still being written: it must check something.
+        if (tests.none { "expect" in it.text } || pending.isNotEmpty()) return
+        val key = planKey(goal, tests)
+        if (plans.containsKey(key)) return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching { planOnce(key) { plan(goal, source, tests, ollama(), zig(), version) } }
+        }
+    }
+
+    /** [make]'s plan for [key], unless one is under way already: then that one's. */
+    private fun planOnce(key: String, make: () -> Plan?): Plan? {
+        val mine = CompletableFuture<Plan?>()
+        pending.putIfAbsent(key, mine)?.let { return it.get() }
+        try {
+            val plan = make()
+            if (plan != null) remember(key, plan)
+            mine.complete(plan)
+            return plan
+        } catch (e: Throwable) {
+            mine.completeExceptionally(e)
+            throw e
+        } finally {
+            pending.remove(key)
+        }
+    }
+
+    /**
+     * Keeps plans in [dir] between IDE runs. A plan is only right for the zig and the model it was made
+     * with, so each pair has its own file; switching to another pair loads that one's plans.
+     */
+    fun useStore(dir: File, version: String, model: String) {
+        val file = File(dir, "plans-" + Integer.toHexString("$version\n$model".hashCode()) + ".json")
+        synchronized(this) {
+            if (file == storeFile) return
+            storeFile = file
+            plans.clear()
+            runCatching {
+                val type = object : TypeToken<Map<String, Plan>>() {}.type
+                Gson().fromJson<Map<String, Plan>>(file.readText(), type)
+                    ?.filterValues { p -> p.lines.isNotEmpty() && p.lines.all { it.code != null && it.explain != null } }
+            }.getOrNull()?.let { plans.putAll(it) }
+        }
+    }
+
+    internal fun remember(key: String, plan: Plan) {
+        plans[key] = plan
+        val file = storeFile ?: return
+        synchronized(this) {
+            while (plans.size > STORED_PLANS) plans.keys.firstOrNull { it != key }?.let { plans.remove(it) } ?: break
+            runCatching {
+                file.parentFile.mkdirs()
+                val temp = File(file.parentFile, file.name + ".tmp")
+                temp.writeText(Gson().toJson(HashMap(plans)))
+                java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            }
+        }
     }
 
     /** The file with the goal's code replaced by [code]. */
@@ -316,7 +455,11 @@ object Goals {
     fun version(zig: String): String = versions.computeIfAbsent(zig) { runCatching { ZigCompiler(it).version() }.getOrDefault("") }
 
     @org.jetbrains.annotations.TestOnly
-    fun forget() = plans.clear()
+    fun forget() {
+        plans.clear()
+        madeFor.clear()
+        storeFile = null
+    }
 
     /** For the live test: each attempt at a plan, with its errors. */
     @Volatile var log: ((String) -> Unit)? = null
@@ -427,7 +570,13 @@ class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, privat
             "The steps I give are checked against your tests.</small>"
 
     private fun first(step: GoalStep): String {
-        if (step.done) return "<b>Done.</b> ${Learning.html(step.step)}<br><br><small>Run <code>zig test</code> to see them pass.</small>"
+        if (step.done) {
+            val more = Goals.missingTest(goal, tests)?.let { (question, test) ->
+                "<br><br>$question<pre>${StringUtil.escapeXmlEntities(test)}</pre>" +
+                    "<small>Add it to a test, then Alt+Enter here: the steps are checked against it too.</small>"
+            } ?: "<br><br><small>Run <code>zig test</code> to see them pass.</small>"
+            return "<b>Done.</b> ${Learning.html(step.step)}$more"
+        }
         Learning.setLevel(key, 1)
         val next = if (step.names.isNotEmpty()) "which part of std it uses" else "the line"
         return "${Learning.html(step.step)}<br><br><small>Alt+Enter again: $next</small>"
@@ -438,7 +587,7 @@ class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, privat
 
     private fun line(step: GoalStep): String =
         if (step.example.isBlank()) "I couldn't find a line for this that I'm sure exists in this Zig's standard library."
-        else "After line ${step.after}:<pre>${StringUtil.escapeXmlEntities(step.example.trim())}</pre>" +
+        else (if (step.replaces != null) "In place of line ${step.replaces}:" else "After line ${step.after}:") + "<pre>${StringUtil.escapeXmlEntities(step.example.trim())}</pre>" +
             "<small>Type it yourself (or your own version), then Alt+Enter for the next step.</small>"
 
     private fun show(editor: Editor, html: String) = Learning.showHint(editor, html)

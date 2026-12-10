@@ -38,6 +38,8 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var completionUrl = ""
         /** Mistakes are explained step by step (a question, the idea, then the fix) instead of fixed at once. */
         var learningMode = false
+        /** A goal with tests gets its plan worked out before Alt+Enter asks for it. */
+        var planGoalsAhead = true
     }
 
     private fun keepAlive(): Any = values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" }
@@ -89,6 +91,11 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                 .comment("For people learning Zig. Every line that doesn't compile is marked, and Alt+Enter gives a " +
                     "hint first, then the idea behind it (compared with Ruby) with a link to the language reference, " +
                     "and only then the fix or an example.")
+        }
+        row {
+            checkBox("Work out goal steps ahead of time").bindSelected(values::planGoalsAhead)
+                .comment("When a // goal: has a test, the model starts on it right away, so Alt+Enter usually " +
+                    "answers at once. Steps are kept between IDE runs. Off: the model starts when you ask.")
         }
         row("Ideas learned:") {
             fun learned() = LearningProgress.get().learned.let { if (it == 1) "1 idea" else "$it ideas" }

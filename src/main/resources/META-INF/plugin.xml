@@ -29,6 +29,16 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.15.4</p>
+        <ul>
+            <li>Goal help answers sooner: once a goal has a test, its steps are worked out in the background
+                before you ask, and kept between IDE runs. A setting turns this off.</li>
+            <li>When a goal is done, a case your tests don't try yet is pointed out (an empty input, a
+                <code>null</code> answer, an error), with a test to start from.</li>
+            <li>If a new test means a line you wrote has to change, the step says which line and what goes
+                there.</li>
+            <li>Tests that use an alias like <code>const t = std.testing;</code> get the same help.</li>
+        </ul>
         <p>0.15.3</p>
         <ul>
             <li>New ideas for Ruby habits: Zig has no <code>? :</code> (its <code>if</code> gives a value),

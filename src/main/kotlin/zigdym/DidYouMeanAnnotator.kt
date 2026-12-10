@@ -5,6 +5,7 @@ import com.intellij.codeInsight.intention.preview.IntentionPreviewInfo
 import com.intellij.lang.annotation.AnnotationHolder
 import com.intellij.lang.annotation.ExternalAnnotator
 import com.intellij.lang.annotation.HighlightSeverity
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
@@ -27,7 +28,18 @@ class DidYouMeanAnnotator : ExternalAnnotator<DidYouMeanAnnotator.Input, List<Fi
     override fun doAnnotate(input: Input): List<Finding> {
         val zig = DidYouMeanSettings.get().findZig() ?: return emptyList()
         val onDisk = File(input.file.path).takeIf { it.isFile }
+        if (DidYouMeanSettings.get().state.learningMode) planGoals(input.source, zig, onDisk)
         return input.project.service<DidYouMeanService>().findings(input.file, input.source, zig, onDisk)
+    }
+
+    /** Off the UI thread: the goals' plans are kept on disk, and worked out before Alt+Enter asks for them. */
+    private fun planGoals(source: String, zig: String, onDisk: File?) {
+        val settings = DidYouMeanSettings.get()
+        val version = Goals.version(zig)
+        Goals.useStore(PathManager.getSystemDir().resolve("zig-did-you-mean/goal-plans").toFile(), version, settings.state.model)
+        if (!settings.state.planGoalsAhead) return
+        val lines = source.split("\n")
+        for (goal in Goals.find(lines)) Goals.prefetch(goal, lines, { settings.ollama() }, { ZigCompiler(zig, onDisk) }, version)
     }
 
     override fun apply(file: PsiFile, findings: List<Finding>, holder: AnnotationHolder) {
