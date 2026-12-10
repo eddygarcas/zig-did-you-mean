@@ -44,6 +44,7 @@ class ConceptsTest {
             "truthy_optional" to "optional-condition", "unless" to "unless", "untyped_params" to "param-types",
             "untyped_var" to "var-type", "unused_var" to "unused", "upcase" to "case-change",
             "if_no_parens" to "condition-parens", "const_iterator" to "mutable-value",
+            "ternary" to "ternary", "runtime_literal" to "runtime-literal", "split_each" to "iterator-loop",
         )
         val found = File("src/test/testData/ruby").listFiles()!!.sorted().associate { file ->
             val source = file.readText().substringBefore("// ---- hidden from the model\n")
@@ -65,6 +66,7 @@ class ConceptsTest {
             "syntax_for_in" to "for-in", "syntax_null_nil" to "nil", "syntax_missing_semicolon" to "semicolon",
             "single_quote_str" to "single-quotes", "new_length" to "slice-len", "syntax_len_call" to "slice-len",
             "str_eq" to "string-eq", "syntax_if_no_parens" to "condition-parens", "syntax_while_no_parens" to "condition-parens",
+            "ternary" to "ternary",
         )
         val found = File("src/test/testData/mistakes").listFiles()!!.sorted().mapNotNull { file ->
             val source = file.readText().substringBefore("// ---- hidden from the model\n")

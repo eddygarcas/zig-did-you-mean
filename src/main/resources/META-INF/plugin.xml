@@ -29,6 +29,14 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>0.15.3</p>
+        <ul>
+            <li>New ideas for Ruby habits: Zig has no <code>? :</code> (its <code>if</code> gives a value),
+                numbers an <code>if</code> picks at run time need a type, and an iterator is read with
+                <code>while (it.next())</code>, not <code>for</code>.</li>
+            <li>Goal help: when a test fails, the model sees what the code gave for every check, works out each
+                input by hand, and tries again; a closing brace the function already has is left out.</li>
+        </ul>
         <p>0.15.2</p>
         <ul>
             <li>Goal help: a goal that names a Ruby call, like words.join(", "), is offered the Zig standard

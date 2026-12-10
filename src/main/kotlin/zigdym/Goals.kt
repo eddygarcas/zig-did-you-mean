@@ -163,13 +163,14 @@ object Goals {
         val base = source[goal.line - 1].takeWhile(Char::isWhitespace)
         var lastFailures: String? = null
         repeat(ATTEMPTS) { attempt ->
-            val answer = ollama.chat(messages, SCHEMA, temperature = if (attempt == 0) 0.0 else 0.3, maxTokens = 1200)
+            val answer = ollama.chat(messages, if (lastFailures != null) SCHEMA_WITH_WORK else SCHEMA, temperature = if (attempt == 0) 0.0 else 0.3, maxTokens = 2000)
             val plan = parse(answer)?.let { indented(it, base) } ?: return null
             messages += mapOf("role" to "assistant", "content" to answer)
             val file = withCode(goal, source, plan.lines.map { it.code })
             // Anything new counts, also an error zig reports inside std for a call in the plan.
             val errors = zig.check(file.joinToString("\n")).errors.filter { it.message !in existing }
-            log?.invoke("attempt ${attempt + 1}:\n" + plan.lines.joinToString("\n") { it.code } +
+            val work = runCatching { JsonParser.parseString(answer).asJsonObject["work"].asString }.getOrDefault("")
+            log?.invoke("attempt ${attempt + 1}:\nwork: $work\n" + plan.lines.joinToString("\n") { it.code } +
                 "\n" + errors.joinToString("\n") { e -> "!! ${e.line}: ${e.message}" })
             if (errors.isEmpty()) {
                 // It compiles: does it do what the learner's tests say?
@@ -182,7 +183,9 @@ object Goals {
                 messages += mapOf("role" to "user", "content" to "That compiles, but the learner's tests fail:\n" + run.failures +
                     (stringDifference(run.failures)?.let { "\n$it" } ?: "") +
                     (if (again) "\nYour last two plans failed the same way: write it a different way, for example with a function from the standard library list." else "") +
-                    "\nWork out by hand what the goal asks for each test input, find the line that gets it wrong, then give all the lines again, fixed.")
+                    "\nFirst, in \"work\", take each check in turn: what the goal asks the function to give for that input and why, " +
+                    "and what your code does instead. Then give all the lines again, fixed. " +
+                    "Answer as JSON: {\"work\": \"...\", \"lines\": [{\"code\": \"...\", \"explain\": \"...\"}]}.")
                 return@repeat
             }
             val told = mutableSetOf<String>()
@@ -232,9 +235,11 @@ object Goals {
      */
     fun indented(plan: Plan, base: String): Plan {
         var depth = 0
-        return Plan(plan.lines.map { line ->
+        // A "}" that closes nothing the plan opened is the function's own, already in the file.
+        return Plan(plan.lines.mapNotNull { line ->
             val code = line.code.trim()
             val bare = code.replace(Regex(""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//.*"""), "")
+            if (bare == "}" && depth == 0) return@mapNotNull null
             val opens = bare.count { it == '{' }
             val closes = bare.count { it == '}' }
             if (bare.startsWith("}")) depth = maxOf(0, depth - 1)
@@ -326,6 +331,16 @@ object Goals {
             )),
         ),
         "required" to listOf("lines"),
+    )
+
+    /**
+     * After the tests fail: "work" comes first, so the model works out each test's answer before it writes
+     * the code again. Asked for from the start, it changed first answers that were right without it.
+     */
+    private val SCHEMA_WITH_WORK = mapOf(
+        "type" to "object",
+        "properties" to mapOf("work" to mapOf("type" to "string")) + (SCHEMA["properties"] as Map<*, *>),
+        "required" to listOf("work", "lines"),
     )
 
     private val SYSTEM = """

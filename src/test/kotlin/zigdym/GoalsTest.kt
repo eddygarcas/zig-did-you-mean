@@ -65,6 +65,10 @@ class GoalsTest {
         assertEquals(listOf("    var total: i64 = 0;", "    for (xs) |x| {", "        total += x;", "        if (x == '{') {",
             "            n += 1;", "        }", "    }", "    } else {", "        return total;"),
             Goals.indented(flat, "    ").lines.map { it.code })
+        // The function's own closing brace, given again by the model, is left out.
+        val withEnd = Plan(listOf("var n: usize = 0;", "for (xs) |x| {", "n += x;", "}", "return n;", "}").map { PlanLine(it, "") })
+        assertEquals(listOf("    var n: usize = 0;", "    for (xs) |x| {", "        n += x;", "    }", "    return n;"),
+            Goals.indented(withEnd, "    ").lines.map { it.code })
     }
 
     @Test
@@ -103,6 +107,14 @@ class GoalsTest {
         org.junit.Assert.assertTrue(failed.failures, "at: test \"f wrong\" { try std.testing.expectEqual(5, f(1)); }" in failed.failures)
         org.junit.Assert.assertFalse(failed.failures, "the following test command" in failed.failures)
         assertEquals("no test ran", false, zig.runTests(source, listOf("nothing")).passed)
+        // Every check with what the code gave, not only the first that failed.
+        val lines = zig.runTests("const std = @import(\"std\");\npub fn countLines(text: []const u8) usize {\n" +
+            "    var n: usize = 0;\n    for (text) |c| { if (c == '\\n') n += 1; }\n    return n + 1;\n}\n" +
+            "test \"countLines\" {\n    try std.testing.expectEqual(3, countLines(\"a\\nb\\nc\"));\n" +
+            "    try std.testing.expectEqual(2, countLines(\"a\\nb\\n\"));\n    try std.testing.expectEqual(0, countLines(\"\"));\n}\n",
+            listOf("countLines")).failures
+        org.junit.Assert.assertTrue(lines, "passes: try std.testing.expectEqual(3, countLines(\"a\\nb\\nc\"));" in lines &&
+            "FAILS:  try std.testing.expectEqual(0, countLines(\"\"));  -> your code gave 1" in lines)
         // A string that differs: both strings, so the model sees what its code made.
         val strings = zig.runTests("const std = @import(\"std\");\nfn j() []const u8 { return \"a,b, c\"; }\n" +
             "test \"j\" { try std.testing.expectEqualStrings(\"a, b, c\", j()); }\n", listOf("j"))

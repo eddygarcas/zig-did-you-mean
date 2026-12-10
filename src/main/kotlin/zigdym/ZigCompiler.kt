@@ -20,6 +20,26 @@ data class CheckResult(val stage: Stage, val errors: List<ZigError>)
 data class TestRun(val passed: Boolean, val failures: String)
 
 private const val STRING_DIFF_LINES = 16
+private val CHECK_CALL = linkedMapOf(
+    "std.testing.expectEqualStrings(" to "zdymEqualStrings",
+    "std.testing.expectEqual(" to "zdymEqual",
+    "std.testing.expect(" to "zdymExpect",
+)
+private val CHECK_RESULT = Regex("""(?m)^(?:.*?)zdym (\d+) (ok|got) (.*)$""")
+private val CHECK_HELPERS = """
+
+fn zdymEqual(src: @import("std").builtin.SourceLocation, expected: anytype, actual: anytype) !void {
+    const ok = @import("std").meta.eql(@as(@TypeOf(actual), expected), actual);
+    @import("std").debug.print("zdym {d} {s} {any}\n", .{ src.line, if (ok) "ok" else "got", actual });
+}
+fn zdymEqualStrings(src: @import("std").builtin.SourceLocation, expected: []const u8, actual: []const u8) !void {
+    const ok = @import("std").mem.eql(u8, expected, actual);
+    @import("std").debug.print("zdym {d} {s} \"{f}\"\n", .{ src.line, if (ok) "ok" else "got", @import("std").zig.fmtString(actual) });
+}
+fn zdymExpect(src: @import("std").builtin.SourceLocation, ok: bool) !void {
+    @import("std").debug.print("zdym {d} {s} false\n", .{ src.line, if (ok) "ok" else "got" });
+}
+"""
 private val ALL_PASSED = Regex("""All (\d+) tests passed""")
 private val FAILURE_LINE = listOf("...FAIL", "...expected", "expected ", "error:", "panic:", "leaked", "FAIL (")
 
@@ -209,12 +229,33 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
                     else -> null
                 }
             }.distinct().take(12 + STRING_DIFF_LINES).joinToString("\n")
-            return TestRun(passed, if (passed) "" else failures.ifBlank { "The tests didn't finish (an endless loop?)." })
+            if (passed) return TestRun(true, "")
+            val checks = runCatching { eachCheck(source, target, cache, names) }.getOrNull()
+            return TestRun(false, failures.ifBlank { "The tests didn't finish (an endless loop?)." } + (checks?.let { "\n$it" } ?: ""))
         } catch (_: IOException) {
             return TestRun(false, "The tests couldn't be run.")
         } finally {
             deleteWithoutFollowingLinks(temp)
         }
+    }
+
+    /**
+     * Every check of the tests with what the code gave, not only the first that failed: zig's run stops
+     * there, and a model fixing that one case breaks another it never saw. The checks are run again with
+     * std.testing's expect functions replaced by ones that print and go on.
+     */
+    private fun eachCheck(source: String, target: Path, cache: String, names: List<String>): String? {
+        if (CHECK_CALL.keys.none { it in source }) return null
+        var instrumented = source
+        for ((call, helper) in CHECK_CALL) instrumented = instrumented.replace(call, "$helper(@src(), ")
+        Files.writeString(target, instrumented + CHECK_HELPERS)
+        val output = run("", "test", target.toString(), "--cache-dir", cache, *names.flatMap { listOf("--test-filter", it) }.toTypedArray())
+        val lines = source.lines()
+        val rows = CHECK_RESULT.findAll(output).map { m ->
+            val code = lines.getOrNull(m.groupValues[1].toInt() - 1)?.trim().orEmpty()
+            if (m.groupValues[2] == "ok") "  passes: $code" else "  FAILS:  $code  -> your code gave ${m.groupValues[3]}"
+        }.toList()
+        return rows.takeIf { r -> r.size > 1 && r.any { "FAILS" in it } }?.joinToString("\n", prefix = "Each check, with what your code gave:\n")
     }
 
     /**

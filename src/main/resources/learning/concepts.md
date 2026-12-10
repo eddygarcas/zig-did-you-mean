@@ -141,6 +141,19 @@ pub fn name(n: u8) []const u8 {
     };
 }
 
+## ternary
+error: expected [^,]*, found '\?'|expected ';' after statement
+code: \s\?\s[^:;]+\s:\s
+title: Zig's `if` gives a value: no `? :`
+ruby: In Ruby, `x > 0 ? 1 : 0` picks one of two values.
+hint: Zig has no `? :`. Which keyword already chooses between two things?
+explain: Zig's `if` is an expression: `if (x > 0) 1 else 0` is a value, so `const sign = if (x > 0) 1 else 0;` works where Ruby has `x > 0 ? 1 : 0`. The condition goes in parentheses and `else` is required.
+docs: if
+example:
+pub fn sign(x: i32) i32 {
+    return if (x > 0) 1 else 0;
+}
+
 ## else-if
 code: \belsif\b
 title: `else if`
@@ -187,6 +200,23 @@ pub fn countdown(n: u32) u32 {
         if (i % 2 == 0) steps += 1;
     }
     return steps;
+}
+
+## iterator-loop
+error: type '[^']*Iterator[^']*' is not indexable and not a range
+title: An iterator is read with `while` and `next()`
+ruby: In Ruby, `text.split(" ").each do |word|` loops over the pieces.
+hint: `for` needs a slice it can index. What gives you the pieces of an iterator one at a time?
+explain: `std.mem.splitScalar` and `tokenizeScalar` give an iterator, not a slice: it makes each piece when asked. Declare it with `var` and loop with `while (it.next()) |piece|`, which stops when `next()` gives `null`.
+docs: while-with-Optionals
+example:
+pub fn longest(text: []const u8) []const u8 {
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    var best: []const u8 = "";
+    while (words.next()) |word| {
+        if (word.len > best.len) best = word;
+    }
+    return best;
 }
 
 ## for-in
@@ -450,6 +480,19 @@ pub fn total(items: []const i32) i32 {
     var sum: i32 = 0;
     for (items) |item| sum += item;
     return sum;
+}
+
+## runtime-literal
+error: comptime-only type 'comptime_(?:int|float)' depends on runtime control flow
+title: Give the numbers an `if` picks a type
+ruby: In Ruby, `n + (ok ? 1 : 0)` just works: every number is an object.
+hint: The `if` is decided while the program runs, but `1` and `0` are compile-time numbers with no size yet. What could say which type they are?
+explain: A literal like `1` has no type until it gets one. When an `if` or `switch` picks between literals at run time, name the type: `@as(usize, if (ok) 1 else 0)`, or put the result in a typed variable, `const extra: usize = if (ok) 1 else 0;`.
+docs: as
+example:
+pub fn lines(text: []const u8, newlines: usize) usize {
+    const last: usize = if (text.len > 0 and text[text.len - 1] != '\n') 1 else 0;
+    return newlines + last;
 }
 
 ## param-types
