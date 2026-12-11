@@ -31,7 +31,7 @@
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
-        <p>Next version</p>
+        <p>0.15.6</p>
         <ul>
             <li>Learning mode is for anyone learning Zig: each idea now says what Zig expects and why it works
                 that way, with an example and a link to the language reference, instead of comparing it with
