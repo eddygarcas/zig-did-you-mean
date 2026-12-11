@@ -62,12 +62,12 @@ Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
 9. Learning mode (off by default, Settings): for people learning Zig, mistakes are explained before
    they are fixed. Every line that doesn't compile is marked at once with the compiler's message, and
    Alt+Enter goes one step further each time: a question that points at the idea, then the idea
-   itself compared with the Ruby habit behind the mistake, with a link to that section of the
+   itself (what Zig expects and why Zig works that way), with a link to that section of the
    language reference that comes with your Zig, and only then the fix (or an example when there is
    none). The ideas are written by hand in `src/main/resources/learning/concepts.md` and picked by
    patterns on the compiler's message and the code, not by the model; the tests compile every
-   example with your Zig, and check which idea each of the Ruby habits in `src/test/testData/ruby`
-   and the other test mistakes gets, so none gets an idea that doesn't fit.
+   example with your Zig, and check which idea each of the habits from other languages in
+   `src/test/testData/habits` and the other test mistakes gets, so none gets an idea that doesn't fit.
    The help fades as you learn (`Learning.kt`): once you have fixed an idea's mistake on your own,
    Alt+Enter ends with an example instead of the fix; after twice, the line is only marked, and
    "I'm stuck" brings the hints back (and that idea one level of help). A fix counts as yours when
@@ -163,7 +163,7 @@ Code that still compiles but uses something std has deprecated:
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
 - Hints while typing appear for characters you type, not for text a completion inserts.
-- Learning mode explains about 35 ideas, compared with Ruby; other mistakes are marked with the
+- Learning mode explains about 40 ideas; other mistakes are marked with the
   compiler's message and get the usual fix.
 - Goal help is only as good as your tests: the solution passes them, which may not be all you meant.
   Working one out can take minutes on a small graphics card. On goals it wasn't tuned on, about 6 or 7

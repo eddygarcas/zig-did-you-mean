@@ -93,7 +93,7 @@ object Goals {
         }
     }
 
-    /** A test to start from, for the goal's function, as RSpec's `expect(...).to eq(...)` would be. */
+    /** A test to start from, for the goal's function: what it is given and what it should return. */
     fun testTemplate(goal: Goal): String {
         val name = goal.name ?: "yourFunction"
         val returns = goal.function.lineSequence().firstOrNull { FUNCTION.containsMatchIn(it) }?.substringAfterLast(')')?.substringBefore('{')?.trim().orEmpty()
@@ -436,8 +436,8 @@ object Goals {
     }.joinToString("\n", prefix = "The functions this Zig's standard library has (use these names, not older ones):\n")
 
     /**
-     * The std functions named by a Ruby call in the goal, with their signatures: "like Ruby's words.join(", ")"
-     * is `std.mem.join`. A small model writes the loop by hand when it only has the name in a long list.
+     * The std functions named by a method call in the goal, with their signatures: "like words.join(", ")" is
+     * `std.mem.join`, whatever language the call comes from. A small model writes the loop by hand when it only has the name in a long list.
      */
     internal fun goalFunctions(std: StdApi, goal: String): String? {
         // Only a method the goal shows called, like words.join(", "): a word like "count" in the goal's own
@@ -528,14 +528,14 @@ object Goals {
     )
 
     private val SYSTEM = """
-        Someone who knows Ruby is learning Zig VERSION. They wrote a goal as a `// goal:` comment in a function,
+        Someone is learning Zig VERSION. They wrote a goal as a `// goal:` comment in a function,
         and tests that say what the function should do, and will type the code for it themselves, one line at a
         time; you write the solution they will be guided through, which must pass their tests. Write every line that goes under the `// goal:` comment, through the last line of the
         function before its closing brace: keep the lines they already wrote, unchanged and in order, and add
         what is missing. Use Zig VERSION's standard library as it is now, not older versions. Don't declare a
         name the function or file already has.
         For each line give "code": the line, indented as in the function; and "explain": what the line does,
-        in one plain sentence without code, saying how Ruby would do it when that helps.
+        in one plain sentence without code.
         Answer as JSON: {"lines": [{"code": "...", "explain": "..."}]}.
     """.trimIndent()
 }
@@ -604,8 +604,8 @@ class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, privat
 
     /** Before any step: what the function should do, as a test, which is also what each step is checked against. */
     private fun testFirst(): String =
-        "First say what <code>${Learning.html(goal.name ?: "the function")}</code> should do, with an example or two: a test, " +
-            "like RSpec's <code>expect(...).to eq(...)</code>. Put it below the function:" +
+        "First say what <code>${Learning.html(goal.name ?: "the function")}</code> should do, with an example or two: a test " +
+            "that checks results with <code>std.testing.expectEqual</code>. Put it below the function:" +
             "<pre>${StringUtil.escapeXmlEntities(Goals.testTemplate(goal))}</pre>" +
             "<small>Then <code>zig test</code> your file to see it fail, and Alt+Enter here for the first step. " +
             "The steps I give are checked against your tests.</small>"

@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Scores real Ollama models on src/test/testData/mistakes. Opt-in:
  * ZIGDYM_MODELS=qwen3:14b,qwen2.5:latest ./gradlew test --tests '*LiveModelTest' --rerun
- * The report is written to build/live-models.txt. ZIGDYM_CASES=ruby scores src/test/testData/ruby instead,
+ * The report is written to build/live-models.txt. ZIGDYM_CASES=habits scores src/test/testData/habits instead,
  * and ZIGDYM_OLLAMA sets the Ollama address.
  */
 class LiveModelTest {

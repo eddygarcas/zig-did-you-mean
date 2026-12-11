@@ -2,7 +2,7 @@ package zigdym
 
 /**
  * A Zig idea the learning mode explains, step by step: [hint] asks, [explain] tells, [example] shows.
- * [ruby] is the habit it replaces; [docs] a heading of the Zig language reference. See learning/concepts.md.
+ * [why] is why Zig works that way; [docs] a heading of the Zig language reference. See learning/concepts.md.
  */
 data class Concept(
     val id: String,
@@ -10,7 +10,7 @@ data class Concept(
     val code: Regex?,
     val function: Regex?,
     val title: String,
-    val ruby: String,
+    val why: String,
     val hint: String,
     val explain: String,
     val docs: String?,
@@ -88,7 +88,7 @@ object Concepts {
 
     private const val NONE = "none"
     private val PICK_SYSTEM = """
-        You help someone who knows Ruby and is learning Zig. Given a Zig compile error and the code, pick the
+        You help someone who is learning Zig. Given a Zig compile error and the code, pick the
         one idea from the list that explains this exact mistake, so the learner can be taught it. Answer
         "none" if no idea in the list explains it: an idea that doesn't fit teaches the learner something
         wrong, so when in doubt, answer "none". Names the standard library renamed or removed (an error that
@@ -112,7 +112,7 @@ object Concepts {
                 .associate { it.substringBefore(':').trim() to it.substringAfter(':').trim() }
             fun regex(key: String) = fields[key]?.let { Regex(it) }
             val c = Concept(
-                id, regex("error"), regex("code"), regex("function"), fields["title"].orEmpty(), fields["ruby"].orEmpty(),
+                id, regex("error"), regex("code"), regex("function"), fields["title"].orEmpty(), fields["why"].orEmpty(),
                 fields["hint"].orEmpty(), fields["explain"].orEmpty(), fields["docs"], example,
             )
             c.takeIf { (it.error != null || it.code != null) && it.title.isNotEmpty() && it.hint.isNotEmpty() && it.explain.isNotEmpty() }

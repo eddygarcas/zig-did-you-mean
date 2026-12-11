@@ -127,7 +127,7 @@ object Learning {
         } else ""
         val next = if (hasFix) "the fix" else "an example"
         val picked = if (pickedByModel) "<br><br><small>The model chose this idea for this mistake, so it may not fit exactly.</small>" else ""
-        return "<b>${html(concept.title)}</b><br>${html(concept.explain)}<br><br><i>${html(concept.ruby)}</i>$link" +
+        return "<b>${html(concept.title)}</b><br>${html(concept.explain)}<br><br><i>${html(concept.why)}</i>$link" +
             "$picked<br><br><small>Alt+Enter again: $next</small>"
     }
 

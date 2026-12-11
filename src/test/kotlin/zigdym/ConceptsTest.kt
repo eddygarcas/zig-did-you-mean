@@ -15,7 +15,7 @@ class ConceptsTest {
         val text = Concepts::class.java.getResource("/learning/concepts.md")!!.readText()
         val headers = Regex("""^## (\S+)""", RegexOption.MULTILINE).findAll(text).map { it.groupValues[1] }.toList()
         assertEquals(headers, Concepts.all.map { it.id })
-        assertTrue(Concepts.all.all { it.example.isNotBlank() && it.ruby.isNotBlank() })
+        assertTrue(Concepts.all.all { it.example.isNotBlank() && it.why.isNotBlank() })
         assertEquals("ids are unique", headers.size, headers.toSet().size)
     }
 
@@ -28,9 +28,9 @@ class ConceptsTest {
         assertEquals(emptyList<String>(), failed)
     }
 
-    /** The idea each Ruby habit in testData/ruby gets, from the compiler's first error. */
+    /** The idea each habit from other languages in testData/habits gets, from the compiler's first error. */
     @Test
-    fun eachRubyHabitGetsItsIdea() {
+    fun eachHabitGetsItsIdea() {
         val expected = mapOf(
             "array_sum" to "slice-methods", "case_when" to "case-when", "const_reassign" to "const-var",
             "each_block" to "blocks", "elsif" to "else-if", "float_div" to "to-float", "for_in" to "for-in",
@@ -46,7 +46,7 @@ class ConceptsTest {
             "if_no_parens" to "condition-parens", "const_iterator" to "mutable-value",
             "ternary" to "ternary", "runtime_literal" to "runtime-literal", "split_each" to "iterator-loop",
         )
-        val found = File("src/test/testData/ruby").listFiles()!!.sorted().associate { file ->
+        val found = File("src/test/testData/habits").listFiles()!!.sorted().associate { file ->
             val source = file.readText().substringBefore("// ---- hidden from the model\n")
             val error = zig.check(source).errors.first()
             file.nameWithoutExtension to (Concepts.find(error, source.split("\n"))?.id ?: "none: ${error.message}")
@@ -85,7 +85,7 @@ class ConceptsTest {
         val model = System.getenv("ZIGDYM_PICK")
         org.junit.Assume.assumeTrue(model != null)
         val ollama = Ollama(System.getenv("ZIGDYM_OLLAMA") ?: "http://localhost:11434", model!!)
-        val rows = listOf("ruby", "mistakes").flatMap { dir ->
+        val rows = listOf("habits", "mistakes").flatMap { dir ->
             File("src/test/testData/$dir").listFiles()!!.sorted().mapNotNull { file ->
                 val source = file.readText().substringBefore("// ---- hidden from the model\n")
                 val lines = source.split("\n")

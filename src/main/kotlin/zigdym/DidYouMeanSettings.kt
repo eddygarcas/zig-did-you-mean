@@ -89,7 +89,7 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         row {
             checkBox("Learning mode: explain mistakes step by step").bindSelected(values::learningMode)
                 .comment("For people learning Zig. Every line that doesn't compile is marked, and Alt+Enter gives a " +
-                    "hint first, then the idea behind it (compared with Ruby) with a link to the language reference, " +
+                    "hint first, then the idea behind it (what Zig expects and why) with a link to the language reference, " +
                     "and only then the fix or an example.")
         }
         row {

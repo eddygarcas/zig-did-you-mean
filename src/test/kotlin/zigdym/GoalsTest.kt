@@ -225,6 +225,11 @@ class GoalsTest {
         val std = ZigCompiler("zig").stdApi!!
         val join = Goals.goalFunctions(std, "join the words with \", \" between them, like Ruby's words.join(\", \")")!!
         org.junit.Assert.assertTrue(join, "std.mem: pub fn join(allocator: Allocator, separator: []const u8" in join)
+        // Any call the goal shows, in whatever language, without naming one.
+        for (goal in listOf("join the words with \", \" between them, as words.join(\", \") does", "join the words with \", \", like \", \".join(words)")) {
+            org.junit.Assert.assertTrue(goal, "pub fn join(" in Goals.goalFunctions(std, goal).orEmpty())
+        }
+        assertEquals(null, Goals.goalFunctions(std, "join the words with \", \" between them"))
         assertEquals(null, Goals.goalFunctions(std, "count the vowels (a, e, i, o, u) in the word"))
     }
 

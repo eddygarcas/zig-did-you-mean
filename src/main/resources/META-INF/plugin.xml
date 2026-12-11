@@ -21,14 +21,25 @@
                 with the one your Zig has now. Nothing changes unless you press Alt+Enter.</li>
             <li>Fixes are saved, so the same mistake is fixed again at once without the model, even with other names.</li>
             <li>Learning mode, for people learning Zig: mistakes are explained before they are fixed. Alt+Enter gives
-                a question first, then the idea behind the mistake, compared with Ruby, with a link to the language
-                reference, and only then the fix.</li>
+                a question first, then the idea behind the mistake: what Zig expects and why it works that way,
+                with a link to the language reference, and only then the fix. The help fades as you learn.</li>
+            <li>Goal help: write what a function should do as a <code>// goal:</code> comment and a test, and
+                Alt+Enter guides you to the code one line at a time.</li>
             <li>Works on its own or next to a Zig language plugin.</li>
         </ul>
         <p>Requires Zig 0.14 or newer, and Ollama with a model such as <code>qwen3:14b</code>
         (about 10 GB of graphics memory). Choose another model in Settings | Tools | Zig Did You Mean.</p>
     ]]></description>
     <change-notes><![CDATA[
+        <p>Next version</p>
+        <ul>
+            <li>Learning mode is for anyone learning Zig: each idea now says what Zig expects and why it works
+                that way, with an example and a link to the language reference, instead of comparing it with
+                Ruby. A habit from other languages is named only where it explains the mistake.</li>
+            <li>Goal help: a goal says what the function should do in your own words; a call it shows, such
+                as <code>words.join(", ")</code>, is still offered the Zig standard library function of that
+                name, whatever language it comes from.</li>
+        </ul>
         <p>0.15.5</p>
         <ul>
             <li>Goal help solves more goals: the model is shown how this Zig writes a line it wrote the old way
@@ -48,7 +59,7 @@
         </ul>
         <p>0.15.3</p>
         <ul>
-            <li>New ideas for Ruby habits: Zig has no <code>? :</code> (its <code>if</code> gives a value),
+            <li>New ideas for habits from other languages: Zig has no <code>? :</code> (its <code>if</code> gives a value),
                 numbers an <code>if</code> picks at run time need a type, and an iterator is read with
                 <code>while (it.next())</code>, not <code>for</code>.</li>
             <li>Goal help: when a test fails, the model sees what the code gave for every check, works out each
@@ -56,7 +67,7 @@
         </ul>
         <p>0.15.2</p>
         <ul>
-            <li>Goal help: a goal that names a Ruby call, like words.join(", "), is offered the Zig standard
+            <li>Goal help: a goal that names a call, like words.join(", "), is offered the Zig standard
                 library function of that name.</li>
             <li>Goal help: when a test's strings differ, the model is told how: what is extra, missing or
                 different.</li>
@@ -87,7 +98,7 @@
         <ul>
             <li>Learning mode (Settings, off by default), for people learning Zig. Every line that doesn't compile is
                 marked at once, and Alt+Enter goes one step at a time: a question that points at the idea, then the
-                idea itself compared with the Ruby habit behind the mistake, with a link to the language reference
+                idea itself, what Zig expects and why, with a link to the language reference
                 that comes with your Zig, and only then the fix, or an example when there is none.</li>
             <li>About 35 ideas so far, from <code>.len</code> and <code>null</code> to <code>orelse</code>,
                 <code>try</code> and comparing strings with <code>std.mem.eql</code>. Every example in them is
