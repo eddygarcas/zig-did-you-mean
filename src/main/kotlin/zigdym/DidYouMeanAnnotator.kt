@@ -80,8 +80,11 @@ private fun goals(file: PsiFile, document: Document, holder: AnnotationHolder) {
     for (goal in Goals.find(lines)) {
         val start = document.getLineStartOffset(goal.line - 1)
         val end = document.getLineEndOffset(goal.lastLine - 1)
-        holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(TextRange(start, end))
-            .withFix(GoalHelp(goal, Goals.tests(lines, goal), zig, onDisk)).create()
+        val tests = Goals.tests(lines, goal)
+        val annotation = holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(TextRange(start, end))
+        // No test yet: the model can suggest one, from the goal and where the function is called.
+        if (tests.isEmpty() && goal.name != null) annotation.withFix(SuggestGoalTest(goal, zig, onDisk))
+        annotation.withFix(GoalHelp(goal, tests, zig, onDisk)).create()
     }
 }
 

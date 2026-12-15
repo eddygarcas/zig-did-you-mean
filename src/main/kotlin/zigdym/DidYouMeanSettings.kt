@@ -22,6 +22,8 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
     class Values {
         var ollamaUrl = "http://localhost:11434"
         var model = "qwen3:14b"
+        /** "ollama", or "llama-server" for llama.cpp's server at [ollamaUrl] (OpenAI-style chat and /infill). */
+        var api = Ollama.OLLAMA
         var zigPath = ""
         /** After the last Zig edit; -1 keeps it until the IDE closes. */
         var keepLoadedMinutes = 30
@@ -36,15 +38,23 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
         var completionModel = "qwen2.5-coder:1.5b"
         /** Where the completion model runs, such as a second Ollama on another graphics card; empty means [ollamaUrl]. */
         var completionUrl = ""
+        /** The server at [completionUrl]: "ollama" or "llama-server". */
+        var completionApi = Ollama.OLLAMA
         /** Mistakes are explained step by step (a question, the idea, then the fix) instead of fixed at once. */
         var learningMode = false
         /** A goal with tests gets its plan worked out before Alt+Enter asks for it. */
         var planGoalsAhead = true
+        /** On an unfinished call or assignment, the ways zig accepts to finish it, after a pause in typing. */
+        var finishLines = true
+        /** The zls asked about signatures and types when finishing a line; empty finds `zls` on PATH. */
+        var zlsPath = ""
     }
 
     private fun keepAlive(): Any = values.keepLoadedMinutes.let { if (it < 0) -1 else "${it}m" }
-    fun ollama() = Ollama(values.ollamaUrl, values.model, keepAlive())
-    fun completionOllama() = Ollama(values.completionUrl.ifBlank { values.ollamaUrl }, values.completionModel, keepAlive())
+    fun ollama() = Ollama(values.ollamaUrl, values.model, keepAlive(), values.api)
+    fun completionOllama() = Ollama(values.completionUrl.ifBlank { values.ollamaUrl }, values.completionModel, keepAlive(),
+        // Without a URL of its own, the completion model runs on the same server as the main one.
+        if (values.completionUrl.isBlank()) values.api else values.completionApi)
 
     private var values = Values()
     override fun getState() = values
@@ -57,6 +67,13 @@ class DidYouMeanSettings : PersistentStateComponent<DidYouMeanSettings.Values> {
             .firstOrNull { it.isFile && it.canExecute() }?.path
         ?: File(System.getProperty("user.home"), ".local/share/mise/shims/zig").takeIf { it.canExecute() }?.path
 
+    /** The zls to ask when finishing a line, or null if there is none (then the file's own declarations are read). */
+    fun findZls(): String? = values.zlsPath.ifBlank { null }
+        ?: EnvironmentUtil.getValue("PATH").orEmpty().split(File.pathSeparator)
+            .flatMap { listOf(File(it, "zls"), File(it, "zls.exe")) }
+            .firstOrNull { it.isFile && it.canExecute() }?.path
+        ?: File(System.getProperty("user.home"), ".local/share/mise/shims/zls").takeIf { it.canExecute() }?.path
+
     companion object {
         fun get(): DidYouMeanSettings = service()
     }
@@ -67,6 +84,8 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         "10 minutes" to 10, "30 minutes" to 30, "1 hour" to 60, "4 hours" to 240, "Until the IDE closes" to -1,
     )
 
+    private val APIS = linkedMapOf("Ollama" to Ollama.OLLAMA, "llama.cpp's llama-server" to Ollama.LLAMA_SERVER)
+
     private fun savedFixes() = DidYouMeanService.store.size.let { if (it == 1) "1 fix" else "$it fixes" }
 
     override fun createPanel() = panel {
@@ -76,6 +95,13 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
                 .comment("Code around the broken line is sent to this address.")
         }
         row("Model:") { textField().bindText(values::model).align(AlignX.FILL) }
+        row("Server:") {
+            comboBox(APIS.keys.toList()).bindItem(
+                { APIS.entries.firstOrNull { it.value == values.api }?.key ?: "Ollama" },
+                { values.api = APIS[it] ?: Ollama.OLLAMA },
+            ).comment("llama-server answers with the model it was started with; the model name above then only " +
+                "keys the saved goal steps.")
+        }
         row("Keep model loaded:") {
             comboBox(KEEP_LOADED.keys.toList()).bindItem(
                 { KEEP_LOADED.entries.firstOrNull { it.value == values.keepLoadedMinutes }?.key ?: "30 minutes" },
@@ -128,6 +154,17 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
         }
         row("Pause before a hint (ms):") { intTextField(100..10_000).bindIntText(values::typingDelayMs) }
         row {
+            checkBox("Finish the line you are typing").bindSelected(values::finishLines)
+                .comment("On an unfinished call or assignment, such as intern = @splat(, the ways to finish it, from " +
+                    "what ZLS knows there and the types the file declares. Only ways zig accepts are offered: as a " +
+                    "hint, with Alt+Enter, and first in completion.")
+        }
+        row("ZLS executable:") {
+            textField().bindText(values::zlsPath).align(AlignX.FILL)
+                .comment("A private ZLS, separate from any your IDE runs. Leave empty to find zls on PATH; " +
+                    "without one, only the file's own declarations are read.")
+        }
+        row {
             checkBox("Also suggest std members after std.mem. and the like").bindSelected(values::memberHints)
                 .comment("A small, fast model guesses what comes next; only members your Zig's std really has, " +
                     "and doesn't mark as deprecated, are offered. Needs the model below in Ollama.")
@@ -137,6 +174,12 @@ class DidYouMeanConfigurable : BoundConfigurable("Zig Did You Mean") {
             textField().bindText(values::completionUrl).align(AlignX.FILL)
                 .comment("Leave empty to use the Ollama URL above. A second Ollama, on another graphics card, " +
                     "keeps these quick while the larger model is busy.")
+        }
+        row("Server for these:") {
+            comboBox(APIS.keys.toList()).bindItem(
+                { APIS.entries.firstOrNull { it.value == values.completionApi }?.key ?: "Ollama" },
+                { values.completionApi = APIS[it] ?: Ollama.OLLAMA },
+            ).comment("For the URL just above. llama-server needs a fill-in-the-middle model for its /infill.")
         }
         row("Saved fixes:") {
             val count = label(savedFixes())

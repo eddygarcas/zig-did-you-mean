@@ -58,7 +58,11 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     /** The standard library of the zig that runs here (version managers pick it per project). */
     val stdApi: StdApi? by lazy { libDir?.let { File(it, "std") }?.takeIf { it.isDirectory }?.let(::StdApi) }
 
-    private val libDir: File? by lazy {
+    /** Who this compiler is, for remembering what it said: the zig and the file it checks. */
+    val key: String get() = zig + "\u0000" + file?.path.orEmpty()
+
+    /** zig's lib folder (the language reference is in its sibling doc folder). */
+    internal val libDir: File? by lazy {
         val dir = file?.parentFile ?: File("").absoluteFile
         val output = run("", "env", capture = ProcessBuilder::redirectOutput)
         Regex("""\.lib_dir = "((?:\\.|[^"\\])*)"""").find(output)?.groupValues?.get(1)?.replace("\\\\", "\\")
@@ -267,6 +271,29 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
     }
 
     /**
+     * The errors zig finds compiling the tests named [names] of [source] (with the project's other files
+     * beside it), without running them: whether the tests are right for what they call.
+     */
+    fun compileTest(source: String, names: List<String>): List<ZigError> {
+        val root = file?.let { f -> generateSequence(f.parentFile) { it.parentFile }.firstOrNull { File(it, "build.zig").exists() } ?: f.parentFile }
+        val path = if (root == null) "check.zig" else file.relativeTo(root).invariantSeparatorsPath
+        val temp = Files.createTempDirectory("zigdym")
+        try {
+            val target = temp.resolve("p/$path")
+            Files.createDirectories(target.parent)
+            if (root != null) mirror(root.toPath(), temp.resolve("p"), path.split("/"))
+            Files.writeString(target, source)
+            val output = run("", "test", target.toString(), "-fno-emit-bin", "--test-no-exec", "--cache-dir", temp.resolve("cache").toString(),
+                *names.flatMap { listOf("--test-filter", it) }.toTypedArray())
+            return errors(ownPath(output, temp, path))
+        } catch (_: IOException) {
+            return emptyList()
+        } finally {
+            deleteWithoutFollowingLinks(temp)
+        }
+    }
+
+    /**
      * Sorts the deprecation errors in [output]: a use in the user's own file is kept (its trace starts there);
      * a use inside std that gets in the way is pointed at the declaration's unmarked twin in the copy, after which the caller runs again
      * ("restored"); any other use (inside std, or in other project files) is dropped.
@@ -373,6 +400,13 @@ class ZigCompiler(private val zig: String, private val file: File? = null, priva
         }
         return found
     }
+
+    /**
+     * [output] with the checked file's path, which ends in `<temp>/p/<path>`, as [OWN]: zig names it from its
+     * working folder or in full, so only that tail can be relied on.
+     */
+    private fun ownPath(output: String, temp: Path, path: String): String =
+        Regex("""[^\s:]*""" + Regex.escape("${temp.fileName}/p/$path:")).replace(output.replace('\\', '/'), Regex.escapeReplacement("$OWN:"))
 
     private inline fun <T> List<T>.ifNotEmpty(block: (List<T>) -> Unit) {
         if (isNotEmpty()) block(this)

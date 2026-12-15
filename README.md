@@ -89,6 +89,12 @@ Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
    and the failing check, and writes it again (up to 6 times). A goal with no checked solution gets no
    steps. When your lines go another way than the solution, it is worked out again from your code; if a
    new test means a line you wrote has to change, the step says which line and what goes there.
+   Without a test, it can suggest one (`SuggestedTests.kt`): "Goal: suggest a test from the goal and
+   where it's called" gives the model the goal, the function's header and the places it is called (in
+   the file, and found with ZLS across the project), and adds the test it writes below the function once
+   zig compiles it against the header (with the body stubbed, as it isn't written yet; every test block
+   it wrote is compiled, and zig's errors go back to the model, up to 3 times). You check the expected
+   values, as they are what the steps aim for. A goal in `main` gets none: a test can't call `main`.
    Once a goal has a test, the solution is worked out in the background before you ask, and solutions
    are kept between IDE runs (Settings: "Work out goal steps ahead of time"). When you're done, it
    points out a case your tests don't try yet: an empty input, a `null` answer, or an error.
@@ -98,6 +104,21 @@ Learning mode and goal help (2 min): https://youtu.be/6u-tUeM1eUs
    after that tuning; the fixes in 0.15.5 came from its failures) passes 5 of 10, and `goals-new2`
    (written after those fixes, never tuned on) passes 7 of 10, against 6 of 10 before them. A run varies
    by about one goal.
+11. Finishing the line you are typing (`Finish.kt`): when typing stops on an unfinished call or
+   assignment, the ways to finish it are worked out from what ZLS knows there: the call's parameters and
+   their types, the names in scope with theirs, and the type of what is assigned. After
+   `var intern: [100]u8 = undefined;`, `intern = @splat(` is finished as `intern = @splat(0);`;
+   `const same = std.mem.eql(` takes `u8` from the slices in scope and passes them (an array as `&a`,
+   where a slice goes); your own `area(` gets `width, height` for its `w` and `h`; a method such as
+   `init.minimal.args.toSlice(` finds `init.arena.allocator()` inside the values in scope. Each way is
+   checked by zig with the rest of the file, all at once, and only those it accepts are offered: first in
+   completion ("checked by zig"), as Alt+Enter intentions ("Finish: ..."), and as a hint at the cursor
+   with the signature, its doc comment and where each value comes from ("`width` is `u32` (line 6)").
+   The plugin runs its own ZLS for this (`Zls.kt`, one per project, stopped with it), attached to no
+   editor, whether or not a Zig plugin runs one; set its path in Settings, or leave it empty to find
+   `zls` on PATH. Without ZLS it reads the file's own declarations, which is enough for the builtins
+   (`@splat`, `@memset`, `@as`, `@intCast` and the like). With the std member hints on, the small
+   model's ways to finish the line are tried too. Settings: "Finish the line you are typing".
 
 ## Skills: teaching the model your own fixes
 
@@ -138,6 +159,25 @@ Settings (Ollama URL, model, zig path, how long to keep the model loaded): Setti
 The model is loaded in the background while you edit Zig files, and stays loaded for the chosen time
 after the last edit (30 minutes by default). It uses the graphics memory the whole time.
 
+### llama.cpp's llama-server instead of Ollama
+
+The model, and the small one for the hints while typing, can each run on
+[llama-server](https://github.com/ggml-org/llama.cpp) instead of Ollama: choose "llama.cpp's
+llama-server" as the Server in the settings, with its address as the URL. A recent llama.cpp can be much
+quicker than the one inside Ollama. On an Arc Pro B60, with `qwen3.6` (the same file, flash attention and
+a q8_0 cache in both), llama-server generated 74 tokens/s and Ollama 43–47. Start the server with the
+model:
+
+```sh
+llama-server -m qwen3.6.gguf --port 11436 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -ub 1024 -c 32768 -np 4 \
+  --sleep-idle-seconds 7200
+```
+
+The server answers with the model it was started with; the model name in the settings then only keys
+the saved goal steps. Answers are held to the plugin's JSON schemas (`response_format`), with thinking
+off. The hints while typing use its `/infill`, so they need a fill-in-the-middle model there too.
+"Keep model loaded" doesn't apply: the server keeps its model.
+
 ## Screenshots
 
 Code from an older Zig: `ArrayList` no longer keeps its allocator, so the whole function is updated.
@@ -163,6 +203,8 @@ Code that still compiles but uses something std has deprecated:
 - Files that use packages from `build.zig.zon` get syntax suggestions, but not type errors.
 - On Windows, type errors need permission to create symlinks.
 - Hints while typing appear for characters you type, not for text a completion inserts.
+- A line is finished only right after a pause on it, while it reads the same; ways in a function nothing
+  calls yet are offered, but zig hasn't checked them (the hint says so).
 - Learning mode explains about 40 ideas; other mistakes are marked with the
   compiler's message and get the usual fix.
 - Goal help is only as good as your tests: the solution passes them, which may not be all you meant.

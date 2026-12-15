@@ -540,6 +540,14 @@ object Goals {
     """.trimIndent()
 }
 
+/** Before any step: what the function should do, as a test, which is also what each step is checked against. */
+internal fun testFirst(goal: Goal): String =
+    "First say what <code>${Learning.html(goal.name ?: "the function")}</code> should do, with an example or two: a test " +
+        "that checks results with <code>std.testing.expectEqual</code>. Put it below the function:" +
+        "<pre>${StringUtil.escapeXmlEntities(Goals.testTemplate(goal))}</pre>" +
+        "<small>Then <code>zig test</code> your file to see it fail, and Alt+Enter here for the first step. " +
+        "The steps I give are checked against your tests.</small>"
+
 /**
  * Alt+Enter on a goal or its code: the next step, a little at a time like the mistakes: the step in words,
  * then the std names it uses, then the line. The learner types it; the next Alt+Enter asks about the code
@@ -602,13 +610,7 @@ class GoalHelp(private val goal: Goal, private val tests: List<GoalTest>, privat
         })
     }
 
-    /** Before any step: what the function should do, as a test, which is also what each step is checked against. */
-    private fun testFirst(): String =
-        "First say what <code>${Learning.html(goal.name ?: "the function")}</code> should do, with an example or two: a test " +
-            "that checks results with <code>std.testing.expectEqual</code>. Put it below the function:" +
-            "<pre>${StringUtil.escapeXmlEntities(Goals.testTemplate(goal))}</pre>" +
-            "<small>Then <code>zig test</code> your file to see it fail, and Alt+Enter here for the first step. " +
-            "The steps I give are checked against your tests.</small>"
+    private fun testFirst(): String = testFirst(goal)
 
     private fun first(step: GoalStep): String {
         if (step.done) {
